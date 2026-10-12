@@ -57,6 +57,8 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private static final int ART_SIZE = 48;
     /** Refuse to send art larger than this — airtime cost grows ~1 chunk per 245B per 100ms. */
     private static final int MAX_ART_BYTES = 4096;
+    /** JPEG quality for album art; JPEG, not PNG — a 48x48 PNG measured 6251B vs ~1KB for JPEG. */
+    private static final int ART_QUALITY = 75;
 
     /** Latest live instance, for components that hold no binding (the notification forwarder). */
     private static volatile WatchLinkService instance;
@@ -128,6 +130,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private static volatile boolean albumArtEnabled = true;
     private String artKey = null;
     private byte[] artBytes = null;
+    /** Key of the art the watch already holds, so we do not re-send it on every state poll. */
+    private String sentArtKey = null;
+    private boolean artPng = false;
 
     @Override
     public void onCreate() {
@@ -294,7 +299,17 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         albumArtEnabled = enabled;
         artKey = null;
         artBytes = null;
-        logLine("[*] Album art " + (enabled ? "ON" : "OFF"));
+        sentArtKey = null;
+        log("[*] Album art " + (enabled ? "ON" : "OFF") + " (" + (artPng ? "PNG" : "JPEG") + ")");
+    }
+
+    /** Switch the art codec, for A/B testing what the firmware actually renders. */
+    public void setAlbumArtPng(boolean png) {
+        artPng = png;
+        artKey = null;
+        artBytes = null;
+        sentArtKey = null;
+        log("[*] Album art codec -> " + (png ? "PNG" : "JPEG"));
     }
 
     /** Push an app notification (SEWear id 179) over the live link. */
@@ -492,19 +507,25 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     }
 
     /**
-     * Album art as PNG bytes for {@code SEPlayerInfo.icon_img}, or null.
+     * Album art for {@code SEPlayerInfo.icon_img}, or null.
      *
      * <p><b>Experiment.</b> The field exists in the schema but the official app never sets it
-     * (nothing in the app reads or writes {@code icon_img}), so whether this watch renders it —
-     * and in what format — is unverified. It is deliberately capped: the link chunks at 245B with
-     * a 100ms gap, so a 3KB image already costs ~1.3s of airtime on every track change.
+     * (nothing in the app reads or writes {@code icon_img}), so whether this watch renders it is
+     * unverified.
      *
-     * <p>Cached on (title, artist) because pushCurrentMusic re-runs on every media poll.
+     * <p><b>Cost is airtime, and it forced two decisions.</b> The link chunks at 245B with a 100ms
+     * gap, so bytes == milliseconds. A 48x48 <i>PNG</i> measured 6251B (~2.6s) and was refused by
+     * the cap; JPEG is the right codec for photographic art and lands ~1KB. Art is also sent only
+     * when the track changes — {@code sendMusicInfo} re-runs every few seconds, and re-sending the
+     * same image on every state poll would saturate the link for no benefit.
      */
     private byte[] albumArt(String title, String artist, MediaMetadata md) {
         if (!albumArtEnabled || md == null) return null;
         String key = title + '\u0000' + artist;
-        if (key.equals(artKey)) return artBytes;          // cache hit (may be a cached null)
+        if (key.equals(artKey)) {
+            // Already encoded. Only re-send if the watch has not been given this image yet.
+            return key.equals(sentArtKey) ? null : artBytes;
+        }
         artKey = key;
         artBytes = null;
         try {
@@ -514,24 +535,27 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 src = md.getDescription().getIconBitmap();   // many apps only set this
             }
             if (src == null) {
-                logLine("[*] No album art in the media session");
+                log("[*] No album art in the media session");
                 return null;
             }
             Bitmap small = Bitmap.createScaledBitmap(src, ART_SIZE, ART_SIZE, true);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            small.compress(Bitmap.CompressFormat.PNG, 100, out);
-            byte[] png = out.toByteArray();
-            if (png.length > MAX_ART_BYTES) {
-                logLine("[!] Album art " + png.length + "B exceeds the " + MAX_ART_BYTES
+            small.compress(artPng ? Bitmap.CompressFormat.PNG : Bitmap.CompressFormat.JPEG,
+                    artPng ? 100 : ART_QUALITY, out);
+            byte[] img = out.toByteArray();
+            if (img.length > MAX_ART_BYTES) {
+                log("[!] Album art " + img.length + "B exceeds the " + MAX_ART_BYTES
                         + "B cap — not sending");
                 return null;
             }
-            logLine("[*] Album art " + ART_SIZE + "x" + ART_SIZE + " PNG " + png.length + "B ("
-                    + ((png.length + 244) / 245) + " chunks)");
-            artBytes = png;
-            return png;
+            log("[*] Album art " + ART_SIZE + "x" + ART_SIZE + " "
+                    + (artPng ? "PNG" : "JPEG q" + ART_QUALITY) + " " + img.length + "B ("
+                    + ((img.length + 244) / 245) + " chunk(s) to the watch)");
+            artBytes = img;
+            sentArtKey = key;                  // the watch now holds this image
+            return img;
         } catch (Exception e) {
-            logLine("[!] album art failed: " + e);
+            log("[!] album art failed: " + e);
             return null;
         }
     }

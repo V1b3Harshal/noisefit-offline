@@ -43,6 +43,23 @@ public class WearDecodeTest {
                         2, "Under The Influence", "Chris Brown",
                         "com.google.android.apps.youtube.music", 7, 15, 1, 184)));
 
+        // Album art (icon_img, field 9). The null-art path must stay byte-identical to the
+        // payload the watch already accepted, so the existing assertion above still holds.
+        byte[] noArt = NoiseProtocol.makeMusicPush(2, "T", "A", "P", 7, 15, 1, 2);
+        byte[] withArt = NoiseProtocol.makeMusicPush(2, "T", "A", "P", 7, 15, 1, 2,
+                new byte[]{0x11, 0x22, 0x33});
+        assertEquals("null art == no art overload", NoiseProtocol.toHexString(noArt),
+                NoiseProtocol.toHexString(NoiseProtocol.makeMusicPush(
+                        2, "T", "A", "P", 7, 15, 1, 2, null)));
+        assertTrue("art is longer than the no-art payload",
+                withArt.length > noArt.length);
+        assertTrue("art bytes appear in the payload",
+                NoiseProtocol.toHexString(withArt).contains("112233"));
+        assertTrue("empty art array is treated as no art",
+                NoiseProtocol.toHexString(NoiseProtocol.makeMusicPush(
+                        2, "T", "A", "P", 7, 15, 1, 2, new byte[0]))
+                        .equals(NoiseProtocol.toHexString(noArt)));
+
         // Bind check must carry the QR key and device_verify=false.
         String bindCheck = NoiseProtocol.toHexString(NoiseProtocol.makeRawSEWearBind("123456"));
         assertTrue("bind check is id 17", bindCheck.startsWith("0811"));

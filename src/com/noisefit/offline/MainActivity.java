@@ -177,7 +177,11 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd art --es state off
         if ("art".equals(cmd)) {
             final boolean on = !"off".equalsIgnoreCase(it.getStringExtra("state"));
-            onLink(s -> s.setAlbumArt(on));
+            final boolean png = "png".equalsIgnoreCase(it.getStringExtra("format"));
+            onLink(s -> {
+                s.setAlbumArtPng(png);
+                s.setAlbumArt(on);
+            });
             return;
         }
 
