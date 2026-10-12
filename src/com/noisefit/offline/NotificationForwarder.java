@@ -65,15 +65,19 @@ public class NotificationForwarder extends NotificationListenerService {
             }
             if (title.isEmpty() && text.isEmpty()) return;
 
-            String app;
+            String label;
             try {
-                app = String.valueOf(getPackageManager()
+                label = String.valueOf(getPackageManager()
                         .getApplicationLabel(getPackageManager().getApplicationInfo(pkg, 0)));
             } catch (Exception e) {
-                app = pkg;
+                label = pkg;
             }
+            // The watch picks the notification icon from a table baked into its firmware, keyed on
+            // the token we put in app_name; a display label just falls back to the generic icon.
+            // See AppIcons for the derivation and what is still unverified.
+            String token = AppIcons.tokenFor(pkg, label);
 
-            String signature = app + "\u0000" + title + "\u0000" + text;
+            String signature = label + "\u0000" + title + "\u0000" + text;
             long now = System.currentTimeMillis();
             if (signature.equals(lastSignature) && now - lastSignatureMs < DEDUPE_WINDOW_MS) {
                 return;
@@ -84,8 +88,9 @@ public class NotificationForwarder extends NotificationListenerService {
             if (title.length() > MAX_TITLE) title = title.substring(0, MAX_TITLE);
             if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT);
 
-            WatchLinkService.log("[NotifyFwd] " + app + " • " + title + " • " + text);
-            if (!WatchLinkService.pushNotification(app, title, text)) {
+            WatchLinkService.log("[NotifyFwd] " + label + " [" + token + "] • " + title
+                    + " • " + text);
+            if (!WatchLinkService.pushNotification(token, label, title, text)) {
                 WatchLinkService.log("[!] [NotifyFwd] watch link not up — dropped notification");
             }
         } catch (Exception e) {

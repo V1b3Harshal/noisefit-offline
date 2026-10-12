@@ -970,8 +970,22 @@ public class BleManager {
 
     /** Push an app notification: SEWear{id:179}. */
     public void sendNotification(String app, String title, String text) {
-        logi("[*] Push notification -> id:179 (" + app + " / " + title + ")");
-        sendApricotPacket(NoiseProtocol.makeAppNotification(app, "Chat", title, text, title));
+        sendNotification(app, null, title, text);
+    }
+
+    /**
+     * Push an app notification (SEWear id 179).
+     *
+     * @param appToken lands in {@code SEAppNotification.app_name}. This is the field the watch's
+     *                 firmware matches against its built-in icon table, so pass an
+     *                 {@link AppIcons} token ("whats_app"), not a display label.
+     * @param pageName lands in {@code page_name}; its purpose is unverified, so we send the
+     *                 human-readable label rather than the previous hardcoded "Chat".
+     */
+    public void sendNotification(String appToken, String pageName, String title, String text) {
+        logi("[*] Push notification -> id:179 (app_name=" + appToken
+                + (pageName == null ? "" : ", page_name=" + pageName) + " / " + title + ")");
+        sendApricotPacket(NoiseProtocol.makeAppNotification(appToken, pageName, title, text, title));
     }
 
     /** Push the daily forecast: SEWear{id:129}. Static offline values. */
@@ -983,9 +997,16 @@ public class BleManager {
     /** Push music player state: SEWear{id:195}. */
     public void sendMusicInfo(int state, String title, String artist, String player,
                               int curVol, int totVol, int curProg, int totProg) {
-        logi("[*] Push music info -> id:195: " + title + " / " + artist);
+        sendMusicInfo(state, title, artist, player, curVol, totVol, curProg, totProg, null);
+    }
+
+    /** Push music state including album art in {@code icon_img} (field 9); null art is omitted. */
+    public void sendMusicInfo(int state, String title, String artist, String player,
+                              int curVol, int totVol, int curProg, int totProg, byte[] iconImg) {
+        logi("[*] Push music info -> id:195: " + title + " / " + artist
+                + (iconImg == null ? "" : " (+art " + iconImg.length + "B)"));
         sendApricotPacket(NoiseProtocol.makeMusicPush(state, title, artist, player,
-                curVol, totVol, curProg, totProg));
+                curVol, totVol, curProg, totProg, iconImg));
     }
 
     private void updateState(int state, String msg) {

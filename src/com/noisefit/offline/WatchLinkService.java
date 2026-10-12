@@ -10,6 +10,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
 import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
@@ -23,6 +24,7 @@ import android.os.Looper;
 import android.text.format.DateFormat;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
@@ -51,6 +53,10 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private static final int NOTIF_ID = 42;
     private static final int LOG_RING_MAX = 300;
     private static final long MUSIC_PUSH_MIN_INTERVAL_MS = 3000;
+    /** Album art is pushed as a square PNG this big; see {@link #albumArt}. */
+    private static final int ART_SIZE = 48;
+    /** Refuse to send art larger than this — airtime cost grows ~1 chunk per 245B per 100ms. */
+    private static final int MAX_ART_BYTES = 4096;
 
     /** Latest live instance, for components that hold no binding (the notification forwarder). */
     private static volatile WatchLinkService instance;
@@ -61,9 +67,18 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     /** Push a notification to the watch from anywhere in the app (no binding required). */
     public static boolean pushNotification(String app, String title, String text) {
+        return pushNotification(app, null, title, text);
+    }
+
+    /**
+     * Push a notification, choosing the firmware icon via {@code appToken} and carrying a
+     * human-readable {@code pageName}. See {@link AppIcons} for why the token matters.
+     */
+    public static boolean pushNotification(String appToken, String pageName, String title,
+                                           String text) {
         WatchLinkService s = instance;
         if (s == null || s.ble == null) return false;
-        s.sendNotification(app, title, text);
+        s.sendNotification(appToken, pageName, title, text);
         return true;
     }
 
@@ -109,6 +124,10 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private String deviceLabel = null;
 
     private long lastMusicPushMs = 0;
+    /** Album art is an experiment (see {@link #albumArt}); toggled by the {@code art} command. */
+    private static volatile boolean albumArtEnabled = true;
+    private String artKey = null;
+    private byte[] artBytes = null;
 
     @Override
     public void onCreate() {
@@ -270,9 +289,22 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         return ble;
     }
 
+    /** Enable/disable album art on the watch's music panel (see {@link #albumArt}). */
+    public void setAlbumArt(boolean enabled) {
+        albumArtEnabled = enabled;
+        artKey = null;
+        artBytes = null;
+        logLine("[*] Album art " + (enabled ? "ON" : "OFF"));
+    }
+
     /** Push an app notification (SEWear id 179) over the live link. */
     public void sendNotification(String app, String title, String text) {
-        ble.sendNotification(app, title, text);
+        sendNotification(app, null, title, text);
+    }
+
+    /** Push an app notification, selecting the firmware icon via {@code appToken}. */
+    public void sendNotification(String appToken, String pageName, String title, String text) {
+        ble.sendNotification(appToken, pageName, title, text);
     }
 
     public void connect(BluetoothDevice device) {
@@ -450,11 +482,57 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 }
             }
             logLine("[*] Music: [" + player + "] " + title + " — " + artist + " (" + (dur / 1000) + "s)");
+            byte[] art = albumArt(title, artist, md);
             ble.sendMusicInfo(st, title, artist, player,
-                    7, 15, (int) (pos / 1000), (int) (dur / 1000));
+                    7, 15, (int) (pos / 1000), (int) (dur / 1000), art);
             lastMusicPushMs = now;
         } catch (Exception e) {
             logLine("[!] music read failed: " + e);
+        }
+    }
+
+    /**
+     * Album art as PNG bytes for {@code SEPlayerInfo.icon_img}, or null.
+     *
+     * <p><b>Experiment.</b> The field exists in the schema but the official app never sets it
+     * (nothing in the app reads or writes {@code icon_img}), so whether this watch renders it —
+     * and in what format — is unverified. It is deliberately capped: the link chunks at 245B with
+     * a 100ms gap, so a 3KB image already costs ~1.3s of airtime on every track change.
+     *
+     * <p>Cached on (title, artist) because pushCurrentMusic re-runs on every media poll.
+     */
+    private byte[] albumArt(String title, String artist, MediaMetadata md) {
+        if (!albumArtEnabled || md == null) return null;
+        String key = title + '\u0000' + artist;
+        if (key.equals(artKey)) return artBytes;          // cache hit (may be a cached null)
+        artKey = key;
+        artBytes = null;
+        try {
+            Bitmap src = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
+            if (src == null) src = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
+            if (src == null && md.getDescription() != null) {
+                src = md.getDescription().getIconBitmap();   // many apps only set this
+            }
+            if (src == null) {
+                logLine("[*] No album art in the media session");
+                return null;
+            }
+            Bitmap small = Bitmap.createScaledBitmap(src, ART_SIZE, ART_SIZE, true);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            small.compress(Bitmap.CompressFormat.PNG, 100, out);
+            byte[] png = out.toByteArray();
+            if (png.length > MAX_ART_BYTES) {
+                logLine("[!] Album art " + png.length + "B exceeds the " + MAX_ART_BYTES
+                        + "B cap — not sending");
+                return null;
+            }
+            logLine("[*] Album art " + ART_SIZE + "x" + ART_SIZE + " PNG " + png.length + "B ("
+                    + ((png.length + 244) / 245) + " chunks)");
+            artBytes = png;
+            return png;
+        } catch (Exception e) {
+            logLine("[!] album art failed: " + e);
+            return null;
         }
     }
 

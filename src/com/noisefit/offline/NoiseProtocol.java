@@ -166,6 +166,22 @@ public class NoiseProtocol {
      */
     public static byte[] makeMusicPush(int state, String title, String artist, String playerName,
                                        int curVol, int totalVol, int curProg, int totalProg) {
+        return makeMusicPush(state, title, artist, playerName, curVol, totalVol, curProg, totalProg,
+                null);
+    }
+
+    /**
+     * As above, but also carries album art in {@code icon_img} (field 9).
+     *
+     * <p>Passing {@code null} produces byte-identical output to the 8-arg form, which matters: the
+     * no-icon payload is the one confirmed against the live watch.
+     *
+     * <p>Keep {@code iconImg} small — the link chunks at {@code mtu - 2} (245B) with a 100ms gap,
+     * so ~10 chunks/second, i.e. ~1.3s for a 3KB image.
+     */
+    public static byte[] makeMusicPush(int state, String title, String artist, String playerName,
+                                       int curVol, int totalVol, int curProg, int totalProg,
+                                       byte[] iconImg) {
         PbWriter pi = new PbWriter();
         pi.writeInt32(1, state);                                    // state
         pi.writeString(2, title != null ? title : "");              // song_title
@@ -175,6 +191,9 @@ public class NoiseProtocol {
         pi.writeInt32(6, totalVol);                                 // total_volume
         pi.writeInt32(7, totalProg);                                // total_progress
         pi.writeInt32(8, curProg);                                  // current_progress
+        if (iconImg != null && iconImg.length > 0) {
+            pi.writeBytes(9, iconImg);                              // icon_img
+        }
         pi.writeInt32(10, 0);                                       // nosic_fit_permission_type
 
         PbWriter music = new PbWriter();

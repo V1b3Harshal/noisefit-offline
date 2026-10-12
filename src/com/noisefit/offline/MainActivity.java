@@ -160,6 +160,27 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
         if (cmd == null) return;
         String key = it.getStringExtra("key");
         String hex = it.getStringExtra("hex");
+
+        // Icon probe. The firmware's token -> icon mapping is unverified (see AppIcons), so this
+        // pushes one notification with an arbitrary app_name to let a human A/B the spelling by
+        // looking at the watch:
+        //   adb shell am start -n com.noisefit.offline/.MainActivity \
+        //       --es cmd notif --es app whats_app
+        if ("notif".equals(cmd)) {
+            final String app = fallback(it.getStringExtra("app"), "other");
+            final String title = fallback(it.getStringExtra("title"), "Icon test");
+            onLink(s -> s.sendNotification(app, app, title, "app_name=" + app));
+            return;
+        }
+
+        // Album art is an unverified experiment, so allow toggling it without rebuilding:
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd art --es state off
+        if ("art".equals(cmd)) {
+            final boolean on = !"off".equalsIgnoreCase(it.getStringExtra("state"));
+            onLink(s -> s.setAlbumArt(on));
+            return;
+        }
+
         switch (cmd) {
             case "connect":
                 enqueue("connect", "");
@@ -262,6 +283,10 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             default:
                 break;
         }
+    }
+
+    private static String fallback(String value, String def) {
+        return value == null || value.isEmpty() ? def : value;
     }
 
     private byte[] hexToBytes(String hex) {
