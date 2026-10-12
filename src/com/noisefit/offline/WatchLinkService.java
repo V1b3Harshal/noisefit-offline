@@ -1,0 +1,515 @@
+package com.noisefit.offline;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.bluetooth.BluetoothDevice;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
+import android.os.Binder;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.text.format.DateFormat;
+import android.util.Log;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/**
+ * Foreground service that owns the watch link.
+ *
+ * <p>The BLE manager lives here — not in the activity — so the connection, notification
+ * forwarding and music control keep working when the app is backgrounded, the screen is off, or
+ * the task is swiped away. The activity binds to this service and merely renders it.
+ *
+ * <p>Started with {@link #ACTION_CONNECT} when the user connects (or restored by the system via
+ * {@code START_STICKY}) and stopped by an explicit disconnect.
+ */
+public class WatchLinkService extends Service implements BleManager.BleListener {
+
+    public static final String TAG = BleManager.TAG;
+
+    public static final String ACTION_CONNECT = "com.noisefit.offline.action.CONNECT";
+    public static final String ACTION_DISCONNECT = "com.noisefit.offline.action.DISCONNECT";
+    public static final String EXTRA_MAC = "mac";
+
+    private static final String CHANNEL_ID = "watch_link";
+    private static final int NOTIF_ID = 42;
+    private static final int LOG_RING_MAX = 300;
+    private static final long MUSIC_PUSH_MIN_INTERVAL_MS = 3000;
+
+    /** Latest live instance, for components that hold no binding (the notification forwarder). */
+    private static volatile WatchLinkService instance;
+
+    public static WatchLinkService get() {
+        return instance;
+    }
+
+    /** Push a notification to the watch from anywhere in the app. */
+    public static boolean pushNotification(String app, String title, String text) {
+        WatchLinkService s = instance;
+        if (s == null || s.ble == null) return false;
+        s.ble.sendNotification(app, title, text);
+        return true;
+    }
+
+    /** Refresh the watch's music panel from the phone's current media session. */
+    public static void pushMusic() {
+        WatchLinkService s = instance;
+        if (s != null) s.pushCurrentMusic(false);
+    }
+
+    /** UI callbacks; the activity registers while it is alive. */
+    public interface UiListener {
+        void onServiceLog(String line);
+
+        void onServiceState(int state, String message);
+
+        void onServiceDeviceFound(BluetoothDevice device, int rssi, String name);
+
+        void onServiceWatchMessage(int id, byte[] payload);
+    }
+
+    public class LocalBinder extends Binder {
+        public WatchLinkService service() {
+            return WatchLinkService.this;
+        }
+    }
+
+    private final IBinder binder = new LocalBinder();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ArrayDeque<String> logRing = new ArrayDeque<>();
+    private final List<UiListener> uiListeners = new CopyOnWriteArrayList<>();
+
+    private BleManager ble;
+    private boolean foregroundStarted = false;
+    private String deviceLabel = null;
+
+    private long lastMusicPushMs = 0;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        instance = this;
+        createChannel();
+        ble = new BleManager(this, this);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startForegroundNow();
+
+        if (intent != null) {
+            String action = intent.getAction();
+            if (ACTION_DISCONNECT.equals(action)) {
+                disconnect();
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+            if (ACTION_CONNECT.equals(action)) {
+                String mac = intent.getStringExtra(EXTRA_MAC);
+                if (mac != null && !mac.isEmpty() && ble.getConnectionState() == BleManager.STATE_DISCONNECTED) {
+                    ble.connectByMac(mac);
+                }
+            }
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return binder;
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        uiListeners.clear();
+        return true;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Swiping the app away must not drop the watch link; the foreground service continues.
+        logLine("[*] Task removed — keeping the watch link alive in the background");
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onDestroy() {
+        if (ble != null) ble.disconnect();
+        if (instance == this) instance = null;
+        stopForegroundCompat();
+        super.onDestroy();
+    }
+
+    // ---------------- UI plumbing ----------------
+
+    public void addUiListener(UiListener l) {
+        if (l != null && !uiListeners.contains(l)) uiListeners.add(l);
+    }
+
+    public void removeUiListener(UiListener l) {
+        uiListeners.remove(l);
+    }
+
+    /** Snapshot of the recent bus log, so a freshly opened activity shows history. */
+    public List<String> logSnapshot() {
+        synchronized (logRing) {
+            return new ArrayList<>(logRing);
+        }
+    }
+
+    private void logLine(String msg) {
+        String line = "[" + DateFormat.format("HH:mm:ss", new Date()) + "] " + msg;
+        synchronized (logRing) {
+            logRing.addLast(line);
+            while (logRing.size() > LOG_RING_MAX) logRing.removeFirst();
+        }
+        for (UiListener l : uiListeners) l.onServiceLog(line);
+    }
+
+    // ---------------- notification ----------------
+
+    private void createChannel() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "Watch link",
+                    NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("Keeps the smartwatch connected in the background");
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    private Notification buildNotification() {
+        Intent open = new Intent(this, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        String text;
+        switch (ble == null ? BleManager.STATE_DISCONNECTED : ble.getConnectionState()) {
+            case BleManager.STATE_READY:
+                text = deviceLabel != null ? "Connected to " + deviceLabel : "Watch connected";
+                break;
+            case BleManager.STATE_CONNECTED:
+            case BleManager.STATE_CONNECTING:
+                text = "Connecting to the watch…";
+                break;
+            default:
+                text = ble != null && ble.isAutoReconnect()
+                        ? "Waiting for the watch — reconnecting"
+                        : "Disconnected";
+                break;
+        }
+
+        return new Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("NoiseFit Offline")
+                .setContentText(text)
+                .setSmallIcon(R.drawable.ic_watch)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setShowWhen(false)
+                .build();
+    }
+
+    private void startForegroundNow() {
+        if (foregroundStarted) return;
+        Notification n = buildNotification();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        } else {
+            startForeground(NOTIF_ID, n);
+        }
+        foregroundStarted = true;
+    }
+
+    private void stopForegroundCompat() {
+        if (!foregroundStarted) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
+        foregroundStarted = false;
+    }
+
+    private void refreshNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null || !foregroundStarted) return;
+        nm.notify(NOTIF_ID, buildNotification());
+    }
+
+    // ---------------- link API (used by the activity) ----------------
+
+    public BleManager ble() {
+        return ble;
+    }
+
+    public void connect(BluetoothDevice device) {
+        deviceLabel = device.getName();
+        ble.connect(device);
+    }
+
+    public void connectByMac(String mac) {
+        deviceLabel = null;
+        ble.connectByMac(mac);
+    }
+
+    public void startScan() {
+        ble.startScan();
+    }
+
+    public void stopScan() {
+        ble.stopScan();
+    }
+
+    public void disconnect() {
+        ble.disconnect();
+        deviceLabel = null;
+        refreshNotification();
+    }
+
+    public void createBond() {
+        ble.createBond();
+    }
+
+    public void sendMtuConfig() {
+        ble.sendMtuConfig();
+    }
+
+    public void apricotBind(String key) {
+        ble.apricotBind(key);
+    }
+
+    public void fetchHealth() {
+        ble.fetchHealth();
+    }
+
+    public void fetchDeviceInfo() {
+        ble.fetchDeviceInfo();
+    }
+
+    public void fetchBattery() {
+        ble.fetchBattery();
+    }
+
+    public void findWatch() {
+        ble.findWatch();
+    }
+
+    public void sendWeather() {
+        ble.sendWeather();
+    }
+
+    public void injectWatchMessage(byte[] payload) {
+        ble.injectWatchMessage(payload);
+    }
+
+    public void rawWriteC1(byte[] data) {
+        ble.rawWriteC1(data);
+    }
+
+    public void sendApricotPacket(byte[] packet) {
+        ble.sendApricotPacket(packet);
+    }
+
+    public int getConnectionState() {
+        return ble.getConnectionState();
+    }
+
+    public int getMtu() {
+        return ble.getMtu();
+    }
+
+    public boolean isAutoReconnect() {
+        return ble.isAutoReconnect();
+    }
+
+    public void setAutoReconnect(boolean enabled) {
+        ble.setAutoReconnect(enabled);
+    }
+
+    public String getLastKey() {
+        return ble.getLastKey();
+    }
+
+    // ---------------- music (watch <-> phone) ----------------
+
+    /** MediaController of the first active session, or null (requires Notification Access). */
+    private MediaController activeMediaController() {
+        try {
+            MediaSessionManager msm = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm == null) return null;
+            ComponentName cn = new ComponentName(this, NotificationForwarder.class);
+            List<MediaController> sessions = msm.getActiveSessions(cn);
+            if (sessions == null || sessions.isEmpty()) return null;
+            return sessions.get(0);
+        } catch (SecurityException e) {
+            logLine("[!] Media access denied — enable Notification Access for this app");
+            return null;
+        } catch (Exception e) {
+            logLine("[!] media session lookup failed: " + e);
+            return null;
+        }
+    }
+
+    /** Apply a SEND_MUSIC_CMD (id 193) from the watch to the phone's active player. */
+    private void applyMusicControl(int cmd) {
+        MediaController mc = activeMediaController();
+        if (mc == null) {
+            logLine("[!] No active media session — cannot apply " + Wear.controlName(cmd));
+            return;
+        }
+        try {
+            MediaController.TransportControls tc = mc.getTransportControls();
+            switch (cmd) {
+                case Wear.CTRL_PLAY: tc.play(); break;
+                case Wear.CTRL_PAUSE: tc.pause(); break;
+                case Wear.CTRL_PREV: tc.skipToPrevious(); break;
+                case Wear.CTRL_NEXT: tc.skipToNext(); break;
+                case Wear.CTRL_VOLUME_UP: adjustVolume(true); break;
+                case Wear.CTRL_VOLUME_DOWN: adjustVolume(false); break;
+                default:
+                    logLine("[!] Unknown music command: " + cmd);
+                    return;
+            }
+            logLine("[*] Applied " + Wear.controlName(cmd) + " -> " + mc.getPackageName());
+            // Mirror the official app: report the resulting state back to the watch.
+            mainHandler.postDelayed(() -> pushCurrentMusic(true), 500);
+        } catch (Exception e) {
+            logLine("[!] music control failed: " + e);
+        }
+    }
+
+    private void adjustVolume(boolean up) {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) return;
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                AudioManager.FLAG_SHOW_UI);
+    }
+
+    /** Read the phone's current media session and push it as SYNC_MUSIC_INFO (id 195). */
+    public void pushCurrentMusic(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastMusicPushMs < MUSIC_PUSH_MIN_INTERVAL_MS) return;
+        try {
+            MediaController mc = activeMediaController();
+            if (mc == null) {
+                if (force) logLine("[!] No active media session");
+                return;
+            }
+            MediaMetadata md = mc.getMetadata();
+            PlaybackState ps = mc.getPlaybackState();
+
+            String title = "", artist = "";
+            if (md != null) {
+                title = safe(md.getString(MediaMetadata.METADATA_KEY_TITLE));
+                artist = safe(md.getString(MediaMetadata.METADATA_KEY_ARTIST));
+            }
+            String player = mc.getPackageName();
+            long pos = ps != null ? ps.getPosition() : 0;
+            long dur = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
+            int st = 5;
+            if (ps != null) {
+                switch (ps.getState()) {
+                    case PlaybackState.STATE_PLAYING: st = 2; break;
+                    case PlaybackState.STATE_PAUSED: st = 3; break;
+                    case PlaybackState.STATE_STOPPED: st = 4; break;
+                    default: st = 5; break;
+                }
+            }
+            logLine("[*] Music: [" + player + "] " + title + " — " + artist + " (" + (dur / 1000) + "s)");
+            ble.sendMusicInfo(st, title, artist, player,
+                    7, 15, (int) (pos / 1000), (int) (dur / 1000));
+            lastMusicPushMs = now;
+        } catch (Exception e) {
+            logLine("[!] music read failed: " + e);
+        }
+    }
+
+    private static String safe(Object o) {
+        return o == null || "null".equals(String.valueOf(o)) ? "" : String.valueOf(o);
+    }
+
+    // ---------------- BleManager.BleListener ----------------
+
+    @Override
+    public void onDeviceDiscovered(BluetoothDevice device, int rssi, String name) {
+        if (deviceLabel == null) deviceLabel = name;
+        for (UiListener l : uiListeners) l.onServiceDeviceFound(device, rssi, name);
+    }
+
+    @Override
+    public void onConnectionStateChange(int state, String statusMessage) {
+        if (state == BleManager.STATE_READY) refreshNotification();
+        else if (state == BleManager.STATE_DISCONNECTED) {
+            deviceLabel = null;
+            refreshNotification();
+        }
+        for (UiListener l : uiListeners) l.onServiceState(state, statusMessage);
+    }
+
+    @Override
+    public void onWatchMessage(int id, byte[] payload) {
+        for (UiListener l : uiListeners) l.onServiceWatchMessage(id, payload);
+    }
+
+    @Override
+    public void onMusicControl(int command) {
+        applyMusicControl(command);
+    }
+
+    @Override
+    public void onMusicQuit() {
+        logLine("[*] Watch closed its music panel — stopping music sync");
+    }
+
+    @Override
+    public void onMusicStateRequest() {
+        pushCurrentMusic(true);
+    }
+
+    @Override
+    public void onLog(String logMessage) {
+        Log.i(TAG, logMessage);
+        logLine(logMessage);
+    }
+
+    // ---------------- helpers ----------------
+
+    /** Start (or reuse) the service and ask it to connect to the given watch. */
+    public static void startAndConnect(Context ctx, String mac) {
+        Intent i = new Intent(ctx, WatchLinkService.class);
+        i.setAction(ACTION_CONNECT);
+        i.putExtra(EXTRA_MAC, mac);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ctx.startForegroundService(i);
+        } else {
+            ctx.startService(i);
+        }
+    }
+
+    /** Ask the service to disconnect and stop. */
+    public static void stopAndDisconnect(Context ctx) {
+        Intent i = new Intent(ctx, WatchLinkService.class);
+        i.setAction(ACTION_DISCONNECT);
+        ctx.startService(i);
+    }
+}
