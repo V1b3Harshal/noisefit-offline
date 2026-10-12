@@ -59,12 +59,21 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         return instance;
     }
 
-    /** Push a notification to the watch from anywhere in the app. */
+    /** Push a notification to the watch from anywhere in the app (no binding required). */
     public static boolean pushNotification(String app, String title, String text) {
         WatchLinkService s = instance;
         if (s == null || s.ble == null) return false;
-        s.ble.sendNotification(app, title, text);
+        s.sendNotification(app, title, text);
         return true;
+    }
+
+    /** Log a message to logcat and the service's log ring. */
+    public static void log(String msg) {
+        Log.i(TAG, msg);
+        WatchLinkService s = instance;
+        if (s != null) {
+            s.logLine(msg);
+        }
     }
 
     /** Refresh the watch's music panel from the phone's current media session. */
@@ -259,6 +268,11 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     public BleManager ble() {
         return ble;
+    }
+
+    /** Push an app notification (SEWear id 179) over the live link. */
+    public void sendNotification(String app, String title, String text) {
+        ble.sendNotification(app, title, text);
     }
 
     public void connect(BluetoothDevice device) {
@@ -488,28 +502,50 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     @Override
     public void onLog(String logMessage) {
-        Log.i(TAG, logMessage);
+        // BleManager already wrote this to logcat (see BleManager.logi); only fan it out to the
+        // log ring and the bound UI listeners, otherwise every bus line is logged twice.
         logLine(logMessage);
     }
 
     // ---------------- helpers ----------------
+
+    /**
+     * Start (or reuse) the service as a durable foreground service, without touching the link.
+     *
+     * <p>Binding alone cannot keep the link alive: a merely-bound service is torn down as soon as
+     * its last client unbinds, which happens every time the activity is stopped (HOME, recents).
+     * Starting it — and letting {@link #onStartCommand} call {@code startForeground} — is what
+     * makes the link survive backgrounding.
+     */
+    public static void ensureStarted(Context ctx) {
+        send(ctx, new Intent(ctx, WatchLinkService.class));
+    }
 
     /** Start (or reuse) the service and ask it to connect to the given watch. */
     public static void startAndConnect(Context ctx, String mac) {
         Intent i = new Intent(ctx, WatchLinkService.class);
         i.setAction(ACTION_CONNECT);
         i.putExtra(EXTRA_MAC, mac);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(i);
-        } else {
-            ctx.startService(i);
-        }
+        send(ctx, i);
     }
 
     /** Ask the service to disconnect and stop. */
     public static void stopAndDisconnect(Context ctx) {
         Intent i = new Intent(ctx, WatchLinkService.class);
         i.setAction(ACTION_DISCONNECT);
-        ctx.startService(i);
+        send(ctx, i);
+    }
+
+    /**
+     * Deliver an intent to the service, preferring {@code startForegroundService} so the call is
+     * legal even when the app is not in the foreground. {@link #onStartCommand} always calls
+     * {@code startForeground} first, so the API 26+ "must post a notification" contract holds.
+     */
+    private static void send(Context ctx, Intent i) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ctx.startForegroundService(i);
+        } else {
+            ctx.startService(i);
+        }
     }
 }

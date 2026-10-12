@@ -27,8 +27,7 @@ public class NotificationForwarder extends NotificationListenerService {
     @Override
     public void onListenerConnected() {
         super.onListenerConnected();
-        Log.i(TAG, "[NotifyFwd] notification listener CONNECTED");
-        MainActivity.staticLog("[NotifyFwd] listener connected");
+        WatchLinkService.log("[NotifyFwd] notification listener CONNECTED");
     }
 
     @Override
@@ -48,7 +47,7 @@ public class NotificationForwarder extends NotificationListenerService {
             // Media notifications belong to the music channel (id 195), not to notifications.
             boolean hasMedia = ex != null && ex.get(Notification.EXTRA_MEDIA_SESSION) != null;
             if (hasMedia) {
-                MainActivity.pushCurrentMusicStatic();
+                WatchLinkService.pushMusic();
                 return;
             }
 
@@ -85,8 +84,10 @@ public class NotificationForwarder extends NotificationListenerService {
             if (title.length() > MAX_TITLE) title = title.substring(0, MAX_TITLE);
             if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT);
 
-            MainActivity.staticLog("[NotifyFwd] " + app + " • " + title + " • " + text);
-            MainActivity.forwardNotificationToWatch(app, title, text);
+            WatchLinkService.log("[NotifyFwd] " + app + " • " + title + " • " + text);
+            if (!WatchLinkService.pushNotification(app, title, text)) {
+                WatchLinkService.log("[!] [NotifyFwd] watch link not up — dropped notification");
+            }
         } catch (Exception e) {
             Log.i(TAG, "[NotifyFwd] error: " + e);
         }

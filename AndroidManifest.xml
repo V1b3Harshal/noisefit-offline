@@ -25,6 +25,10 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Foreground service: keeps the watch link alive while the app is backgrounded -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
 
     <application
@@ -45,6 +49,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Owns the BLE link, notification forwarding and music channel; runs in the
+             foreground so the link survives backgrounding. Started + bound by MainActivity,
+             not exported. -->
+        <service
+            android:name=".WatchLinkService"
+            android:exported="false"
+            android:label="NoiseFit Offline Link"
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- Forwards phone notifications to the watch -->
         <service
