@@ -76,6 +76,12 @@ public class BleManager {
     private static final long INTER_CHUNK_MS = 100;
     private static final long RECONNECT_DELAY_MS = 5000;
     private static final int MAX_RECONNECT_ATTEMPTS = 20;
+    /**
+     * Gap between consecutive outbound packets. Without it the next ANNOUNCE lands while the watch
+     * is still digesting the previous DONE, and it answers BUSY -- which stalls the transfer until
+     * the flow-control timeout. Caught by sending id 32 then id 33 back to back.
+     */
+    private static final long INTER_PACKET_MS = 350;
     /** Gap between health datasets, so the previous ACK lands before the next request. */
     private static final long HEALTH_STEP_DELAY_MS = 800;
     /**
@@ -127,6 +133,8 @@ public class BleManager {
     private int inFlightSent;
 
     private String lastKey = null;
+    /** Last firmware version reported by id 32; used as the baseline for OTA probing. */
+    private String firmwareVersion = null;
 
     /** Companion identity persisted across restarts (bind key + user id). */
     private static final String PREFS = "noisefit_offline";
@@ -543,7 +551,7 @@ public class BleManager {
             inFlightChunks = null;
             inFlightSent = 0;
             sending = false;
-            processQueue();
+            mainHandler.postDelayed(this::processQueue, INTER_PACKET_MS);
             return;
         }
         logi(String.format("[<<< DONE ch%d]", ch));
@@ -625,6 +633,22 @@ public class BleManager {
             case 123:
                 logi("[*] Fitness frame (" + Wear.name(id) + ", " + payload.length + "B)");
                 break;
+            case 144: {
+                byte[] lf = Wear.rawField(payload, 11);
+                // SELargeFile.prepare_ota_response is field **2** (field 1 is the request)
+                byte[] resp = lf == null ? null : Wear.rawField(lf, 2);
+                int st = varintField(resp, 1);
+                logi("[*] OTA prepare response: prepare_status=" + st
+                        + " (" + prepareStatusName(st) + ")");
+                break;
+            }
+            case 148: {
+                byte[] lf = Wear.rawField(payload, 11);
+                byte[] bp = lf == null ? null : Wear.rawField(lf, 5);
+                logi("[*] Breakpoint state: support=" + varintField(bp, 3)
+                        + " state=" + varintField(bp, 2) + " sn=" + varintField(bp, 1));
+                break;
+            }
             case 130:
                 logi("[*] Watch requests weather (id:130) -> pushing forecast (id:129)");
                 mainHandler.postDelayed(this::sendWeather, 400);
@@ -680,24 +704,58 @@ public class BleManager {
     }
 
     /** decode SEDevice info: firmware / device number / mac / serial as length-prefixed ASCII. */
+    /**
+     * SEWear{id:32} device info — a proper parse of {@code SEWear.device(4).device_info(1)}
+     * (Device.proto), replacing the old ASCII-scrape which mangled short strings.
+     */
     private String decodeDeviceInfo(byte[] p) {
         try {
+            byte[] dev = Wear.rawField(p, 4);                       // SEDevice
+            byte[] info = dev == null ? null : Wear.rawField(dev, 1);  // SEDeviceInfo
+            if (info == null) return NoiseProtocol.toHexString(p);
+
+            firmwareVersion = strField(info, 1);
             StringBuilder sb = new StringBuilder();
-            StringBuilder cur = new StringBuilder();
-            for (byte b : p) {
-                if (b >= 32 && b < 127) {
-                    cur.append((char) b);
-                } else {
-                    if (cur.length() >= 2) sb.append("[").append(cur).append("] ");
-                    cur.setLength(0);
-                }
+            sb.append("firmware=").append(firmwareVersion);
+            appendIf(sb, "equipment", strField(info, 2));
+            appendIf(sb, "mac", strField(info, 3));
+            appendIf(sb, "serial", strField(info, 4));
+            byte[] batt = Wear.rawField(info, 5);                   // SEDeviceBatteryStatus
+            if (batt != null) {
+                sb.append(" battery=").append(varintField(batt, 1));
+                int cs = varintField(batt, 2);
+                if (cs >= 0) sb.append(" charge=").append(cs);
             }
-            if (cur.length() >= 2) sb.append("[").append(cur).append("]");
-            String s = sb.toString().trim();
-            return s.isEmpty() ? NoiseProtocol.toHexString(p) : s;
+            int cam = varintField(info, 6);
+            int spp = varintField(info, 10);
+            if (cam >= 0) sb.append(" remote_camera=").append(cam != 0);
+            if (spp >= 0) sb.append(" spp_support_flat=").append(spp != 0);
+            return sb.toString();
         } catch (Exception e) {
             return NoiseProtocol.toHexString(p);
         }
+    }
+
+    private static void appendIf(StringBuilder sb, String key, String value) {
+        if (value != null && !value.isEmpty()) sb.append(' ').append(key).append('=').append(value);
+    }
+
+    /** Length-delimited field as UTF-8, or null. */
+    private static String strField(byte[] msg, int field) {
+        byte[] b = Wear.rawField(msg, field);
+        return b == null ? null : new String(b, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /** Varint field value, or -1 if absent. */
+    private static int varintField(byte[] msg, int field) {
+        if (msg == null) return -1;
+        com.noisefit.offline.PbReader r = new com.noisefit.offline.PbReader(msg);
+        while (r.hasMore()) {
+            com.noisefit.offline.PbReader.Field f = r.nextField();
+            if (f == null) break;
+            if (f.number == field && f.wireType == PbWriter.WIRE_VARINT) return (int) f.varintValue;
+        }
+        return -1;
     }
 
     /** Full official bind sequence with the pacing observed in captured official-app traffic. */
@@ -898,6 +956,39 @@ public class BleManager {
         sendApricotPacket(NoiseProtocol.makeRequestFitnessTypeIdList());
     }
 
+    // ---------------- OTA / large file (Stage 0 recon) ----------------
+
+    /** Firmware version last reported by the watch, or null if id 32 has not arrived yet. */
+    public String getFirmwareVersion() {
+        return firmwareVersion;
+    }
+
+    /**
+     * Ask the watch whether it would accept an update of the given SEType. This is the handshake
+     * only: nothing is transferred and nothing is written to flash. The reply tells us whether the
+     * ROM/RES split exists on this hardware.
+     */
+    public void probeOta(int type) {
+        String ver = firmwareVersion != null ? firmwareVersion : "0.0.0";
+        logi("[*] OTA probe -> id:144 type=" + otaTypeName(type) + " firmware_version=" + ver
+                + " (handshake only, nothing is written)");
+        sendApricotPacket(NoiseProtocol.makePrepareOta(false, type, ver, null));
+    }
+
+    /** Ask whether the watch supports resumable (breakpoint-continuation) transfers. */
+    public void probeBreakpointState() {
+        logi("[*] OTA probe -> id:148 request breakpoint-continuation state");
+        sendApricotPacket(NoiseProtocol.makeRequestBreakpointState());
+    }
+
+    public static String otaTypeName(int type) {
+        switch (type) {
+            case NoiseProtocol.OTA_TYPE_ROM: return "ROM";
+            case NoiseProtocol.OTA_TYPE_RES: return "RES";
+            default: return "ALL";
+        }
+    }
+
     // ---------------- health archive (SEFitness) ----------------
 
     private List<Fitness.TypeId> healthQueue;
@@ -933,13 +1024,22 @@ public class BleManager {
         sendApricotPacket(Fitness.makeRequest(t.raw));
     }
 
-    /** A dataset arrived: ACK the id it carried, then ask for the next one. */
+    /**
+     * A dataset arrived: ACK the id it carried, then ask for the next one.
+     *
+     * <p>The ACK is deliberately delayed. Firing it the instant the watch finishes sending us the
+     * dataset means the watch is not yet willing to receive, so it withholds CONTINUE, we force the
+     * chunk out after the timeout, and the flow state desyncs (observed as undocumented
+     * {@code STATUS ch2 code=5}/{@code code=3} frames followed by a stalled sync).
+     */
     private void onHealthDataset(byte[] payload) {
         if (!healthSyncing) return;
-        byte[] echo = Fitness.echoedTypeId(payload);
-        if (echo != null) sendApricotPacket(Fitness.makeConfirm(echo));
+        final byte[] echo = Fitness.echoedTypeId(payload);
         healthIndex++;
-        mainHandler.postDelayed(this::requestNextHealthDataset, HEALTH_STEP_DELAY_MS);
+        mainHandler.postDelayed(() -> {
+            if (echo != null) sendApricotPacket(Fitness.makeConfirm(echo));
+            mainHandler.postDelayed(this::requestNextHealthDataset, HEALTH_STEP_DELAY_MS);
+        }, HEALTH_SETTLE_MS);
     }
 
     /**
@@ -1007,6 +1107,20 @@ public class BleManager {
                 + (iconImg == null ? "" : " (+art " + iconImg.length + "B)"));
         sendApricotPacket(NoiseProtocol.makeMusicPush(state, title, artist, player,
                 curVol, totVol, curProg, totProg, iconImg));
+    }
+
+    /** SEPrepareStatus (Common.proto). */
+    private static String prepareStatusName(int s) {
+        switch (s) {
+            case 0: return "READY";
+            case 1: return "BUSY";
+            case 2: return "DUPLICATED";
+            case 3: return "LOW_STORAGE";
+            case 4: return "LOW_BATTERY";
+            case 5: return "DOWNGRADE";
+            case 6: return "LOW_STORAGE_TO_ASK_DELETE";
+            default: return "unknown";
+        }
     }
 
     private void updateState(int state, String msg) {

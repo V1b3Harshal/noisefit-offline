@@ -205,6 +205,52 @@ public class NoiseProtocol {
         return wear.toByteArray();
     }
 
+    // ---------------------------------------------------------------- OTA / large file
+
+    /** SELargeFile lives at SEWear field 11; see LargeFile.proto. */
+    public static final int ID_PREPARE_OTA = 144;
+    public static final int ID_REQUEST_BREAKPOINT_CONTINUATION_STATE = 148;
+
+    /** SEType: which region an update targets. RES is the resource-only path. */
+    public static final int OTA_TYPE_ALL = 0;
+    public static final int OTA_TYPE_ROM = 1;
+    public static final int OTA_TYPE_RES = 2;
+
+    /**
+     * PREPARE_OTA (id 144): ask the watch whether it will accept an update.
+     *
+     * <p>{@code SEWear{id:144, large_file(11){prepare_ota_request(1){force, type,
+     * firmware_version, file_md5}}}}.
+     *
+     * <p>This is only the handshake — it transfers and writes nothing. The watch answers with
+     * {@code prepare_ota_response.prepare_status} (READY/BUSY/DUPLICATED/LOW_STORAGE/LOW_BATTERY/
+     * DOWNGRADE/LOW_STORAGE_TO_ASK_DELETE), which is what tells us whether the ROM/RES split is
+     * implemented on this hardware at all.
+     */
+    public static byte[] makePrepareOta(boolean force, int type, String firmwareVersion,
+                                        String fileMd5) {
+        PbWriter req = new PbWriter();
+        req.writeBool(1, force);
+        req.writeInt32(2, type);                                    // SEType
+        req.writeString(3, firmwareVersion != null ? firmwareVersion : "");
+        if (fileMd5 != null) req.writeString(4, fileMd5);
+
+        PbWriter lf = new PbWriter();
+        lf.writeSubMessage(1, req.toByteArray());                   // prepare_ota_request
+
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_PREPARE_OTA);
+        wear.writeSubMessage(11, lf.toByteArray());                 // SEWear.large_file
+        return wear.toByteArray();
+    }
+
+    /** REQUEST_BREAKPOINT_CONTINUATION_STATE (id 148): does the watch support resume? Bare id. */
+    public static byte[] makeRequestBreakpointState() {
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_REQUEST_BREAKPOINT_CONTINUATION_STATE);
+        return wear.toByteArray();
+    }
+
     // ---------------------------------------------------------------- weather
 
     /**

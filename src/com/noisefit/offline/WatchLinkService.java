@@ -54,6 +54,8 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private static final int LOG_RING_MAX = 300;
     private static final long MUSIC_PUSH_MIN_INTERVAL_MS = 3000;
     /** Album art is pushed as a square PNG this big; see {@link #albumArt}. */
+    /** SEPlayerInfo.SEState.NO_MUSIC_PLAYING -- sent when nothing is playing. */
+    private static final int STATE_NO_MUSIC_PLAYING = 5;
     private static final int ART_SIZE = 48;
     /** Refuse to send art larger than this — airtime cost grows ~1 chunk per 245B per 100ms. */
     private static final int MAX_ART_BYTES = 4096;
@@ -126,8 +128,14 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private String deviceLabel = null;
 
     private long lastMusicPushMs = 0;
-    /** Album art is an experiment (see {@link #albumArt}); toggled by the {@code art} command. */
-    private static volatile boolean albumArtEnabled = true;
+    /**
+     * Album art is OFF by default. Verified on hardware: the watch accepts {@code icon_img} (the
+     * transfer is ACKed) but renders nothing, which is why the vendor app never sets the field.
+     * Worse than useless — it costs ~9 chunks of airtime per track change, which delays the song
+     * details the panel is actually waiting for. Kept behind the {@code art} command in case a
+     * firmware update ever implements it.
+     */
+    private static volatile boolean albumArtEnabled = false;
     private String artKey = null;
     private byte[] artBytes = null;
     /** Key of the art the watch already holds, so we do not re-send it on every state poll. */
@@ -312,6 +320,21 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         log("[*] Album art codec -> " + (png ? "PNG" : "JPEG"));
     }
 
+    /** Stage-0 OTA recon: ask whether the watch would accept an update of this SEType. */
+    public void probeOta(int type) {
+        ble.probeOta(type);
+    }
+
+    /** Ask whether the watch supports resumable transfers. */
+    public void probeBreakpointState() {
+        ble.probeBreakpointState();
+    }
+
+    /** Firmware version last reported by the watch. */
+    public String firmwareVersion() {
+        return ble.getFirmwareVersion();
+    }
+
     /** Push an app notification (SEWear id 179) over the live link. */
     public void sendNotification(String app, String title, String text) {
         sendNotification(app, null, title, text);
@@ -420,13 +443,38 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             ComponentName cn = new ComponentName(this, NotificationForwarder.class);
             List<MediaController> sessions = msm.getActiveSessions(cn);
             if (sessions == null || sessions.isEmpty()) return null;
-            return sessions.get(0);
+            // Pick the MOST relevant session rather than sessions.get(0): this phone routinely has
+            // several (Bluetooth A2DP often sits in ERROR state, plus whatever is really playing),
+            // so taking the first would report a dead session to the watch.
+            MediaController best = null;
+            int bestRank = 0;
+            for (MediaController mc : sessions) {
+                int rank = sessionRank(mc);
+                if (rank > bestRank) {
+                    bestRank = rank;
+                    best = mc;
+                }
+            }
+            return best;                       // null when every session is unusable
         } catch (SecurityException e) {
-            logLine("[!] Media access denied — enable Notification Access for this app");
+            log("[!] Media access denied — enable Notification Access for this app");
             return null;
         } catch (Exception e) {
-            logLine("[!] media session lookup failed: " + e);
+            log("[!] media session lookup failed: " + e);
             return null;
+        }
+    }
+
+    /** How usable a media session is; 0 means "ignore it" (ERROR/NONE/null state). */
+    private static int sessionRank(MediaController mc) {
+        PlaybackState ps = mc == null ? null : mc.getPlaybackState();
+        if (ps == null) return 0;
+        switch (ps.getState()) {
+            case PlaybackState.STATE_PLAYING: return 4;
+            case PlaybackState.STATE_BUFFERING: return 3;
+            case PlaybackState.STATE_PAUSED: return 2;
+            case PlaybackState.STATE_STOPPED: return 1;
+            default: return 0;
         }
     }
 
@@ -473,7 +521,16 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         try {
             MediaController mc = activeMediaController();
             if (mc == null) {
-                if (force) logLine("[!] No active media session");
+                // Do NOT stay silent. The watch's music panel polls REQUEST_MUSIC_STATE (id 192)
+                // every 3s while it is open, so a silent bail leaves it asking forever and the
+                // polling competes with any long transfer (it stalls the health sync). Answer with
+                // NO_MUSIC_PLAYING so the panel can settle.
+                if (force) {
+                    log("[!] No active media session -> reporting NO_MUSIC_PLAYING");
+                    ble.sendMusicInfo(STATE_NO_MUSIC_PLAYING, "", "", "", volume(), maxVolume(),
+                            0, 0, null);
+                    lastMusicPushMs = now;
+                }
                 return;
             }
             MediaMetadata md = mc.getMetadata();
@@ -487,19 +544,24 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             String player = mc.getPackageName();
             long pos = ps != null ? ps.getPosition() : 0;
             long dur = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
-            int st = 5;
+            int st = STATE_NO_MUSIC_PLAYING;
             if (ps != null) {
                 switch (ps.getState()) {
                     case PlaybackState.STATE_PLAYING: st = 2; break;
                     case PlaybackState.STATE_PAUSED: st = 3; break;
                     case PlaybackState.STATE_STOPPED: st = 4; break;
-                    default: st = 5; break;
+                    default: st = STATE_NO_MUSIC_PLAYING; break;
                 }
             }
-            logLine("[*] Music: [" + player + "] " + title + " — " + artist + " (" + (dur / 1000) + "s)");
+            // Real stream volume -- this used to be hardcoded (7, 15), which is why the watch's
+            // volume slider never moved however much the phone's volume changed.
+            int vol = volume();
+            int maxVol = maxVolume();
+            log("[*] Music: [" + player + "] " + title + " — " + artist + " (" + (dur / 1000)
+                    + "s) vol=" + vol + "/" + maxVol + " state=" + st);
             byte[] art = albumArt(title, artist, md);
             ble.sendMusicInfo(st, title, artist, player,
-                    7, 15, (int) (pos / 1000), (int) (dur / 1000), art);
+                    vol, maxVol, (int) (pos / 1000), (int) (dur / 1000), art);
             lastMusicPushMs = now;
         } catch (Exception e) {
             logLine("[!] music read failed: " + e);
@@ -558,6 +620,18 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             log("[!] album art failed: " + e);
             return null;
         }
+    }
+
+    /** Phone's current music-stream volume, or 0. */
+    private int volume() {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        return am == null ? 0 : am.getStreamVolume(AudioManager.STREAM_MUSIC);
+    }
+
+    /** Phone's max music-stream volume, or 0. */
+    private int maxVolume() {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        return am == null ? 0 : am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
     }
 
     private static String safe(Object o) {

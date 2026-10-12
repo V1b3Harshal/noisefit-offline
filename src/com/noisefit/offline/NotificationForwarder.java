@@ -72,9 +72,10 @@ public class NotificationForwarder extends NotificationListenerService {
             } catch (Exception e) {
                 label = pkg;
             }
-            // The watch picks the notification icon from a table baked into its firmware, keyed on
-            // the token we put in app_name; a display label just falls back to the generic icon.
-            // See AppIcons for the derivation and what is still unverified.
+            // The watch renders a fixed "Messenger" heading and one generic icon for every app --
+            // verified on hardware: it ignores app_name entirely and substitutes its own category
+            // label, so nothing we send can identify the source app that way. The app name
+            // therefore has to travel INSIDE the title, or the user cannot tell apps apart.
             String token = AppIcons.tokenFor(pkg, label);
 
             String signature = label + "\u0000" + title + "\u0000" + text;
@@ -85,6 +86,10 @@ public class NotificationForwarder extends NotificationListenerService {
             lastSignature = signature;
             lastSignatureMs = now;
 
+            // "Ravi: are you free?" -> "WhatsApp: Ravi: are you free?"
+            if (!label.isEmpty() && !title.startsWith(label)) {
+                title = title.isEmpty() ? label : label + ": " + title;
+            }
             if (title.length() > MAX_TITLE) title = title.substring(0, MAX_TITLE);
             if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT);
 

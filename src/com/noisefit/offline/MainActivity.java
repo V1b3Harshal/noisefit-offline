@@ -173,6 +173,23 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // Stage-0 OTA recon. This is the PREPARE_OTA handshake only -- no transfer, no flash
+        // write. It answers whether the ROM/RES update split exists on this hardware:
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd otaprobe --es type res
+        if ("otaprobe".equals(cmd)) {
+            final String t = fallback(it.getStringExtra("type"), "all").toLowerCase();
+            if ("bp".equals(t)) {
+                onLink(WatchLinkService::probeBreakpointState);
+            } else if ("rom".equals(t)) {
+                onLink(s2 -> s2.probeOta(NoiseProtocol.OTA_TYPE_ROM));
+            } else if ("res".equals(t)) {
+                onLink(s2 -> s2.probeOta(NoiseProtocol.OTA_TYPE_RES));
+            } else {
+                onLink(s2 -> s2.probeOta(NoiseProtocol.OTA_TYPE_ALL));
+            }
+            return;
+        }
+
         // Album art is an unverified experiment, so allow toggling it without rebuilding:
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd art --es state off
         if ("art".equals(cmd)) {
