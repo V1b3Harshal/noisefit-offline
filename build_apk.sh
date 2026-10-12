@@ -4,8 +4,12 @@ set -e
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 
+# Artifact name follows the manifest version, so builds are never ambiguous.
+VERSION_NAME=$(grep -oP 'android:versionName="\K[^"]+' AndroidManifest.xml | head -1)
+OUT="NoiseFit_Offline_v${VERSION_NAME}.apk"
+
 echo "=========================================================="
-echo " Building NoiseFit Offline Companion APK"
+echo " Building NoiseFit Offline Companion APK  (v${VERSION_NAME})"
 echo "=========================================================="
 
 AAPT2="/home/dragon/Android/Sdk/build-tools/36.0.0/aapt2"
@@ -14,7 +18,7 @@ D8="d8"
 ZIPALIGN="zipalign"
 APKSIGNER="apksigner"
 
-rm -rf bin gen unaligned.apk aligned.apk NoiseFit_Offline_v1.0.apk
+rm -rf bin gen unaligned.apk aligned.apk "$OUT"
 mkdir -p bin/classes gen bin/compiled_res
 
 # 1. Compile resources with aapt2
@@ -33,7 +37,8 @@ $AAPT2 link -o bin/unaligned.apk \
 # 3. Compile Java sources with javac
 echo "[3/6] Compiling Java sources with javac..."
 javac -encoding UTF-8 \
-    -source 17 -target 17 \
+    --release 17 \
+    -Xlint:-options \
     -cp "$ANDROID_JAR:gen" \
     -d bin/classes \
     $(find src -name "*.java") \
@@ -70,11 +75,11 @@ $APKSIGNER sign \
     --ks-pass pass:android \
     --key-pass pass:android \
     --ks-key-alias androiddebugkey \
-    --out NoiseFit_Offline_v1.0.apk \
+    --out "$OUT" \
     bin/aligned.apk
 
 echo "=========================================================="
 echo " BUILD SUCCESSFUL!"
-echo " Artifact: $DIR/NoiseFit_Offline_v1.0.apk"
+echo " Artifact: $DIR/$OUT"
 echo "=========================================================="
-ls -lh NoiseFit_Offline_v1.0.apk
+ls -lh "$OUT"

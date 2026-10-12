@@ -2,15 +2,20 @@
 set -e
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APK="$DIR/NoiseFit_Offline_v1.0.apk"
+cd "$DIR"
 
-if [ ! -f "$APK" ]; then
-    echo "[!] APK not found! Building first..."
+# Use the newest built artifact; build one if nothing exists yet.
+APK="$(ls -t NoiseFit_Offline_v*.apk 2>/dev/null | head -1 || true)"
+
+if [ -z "$APK" ]; then
+    echo "[!] No APK found — building first..."
     "$DIR/build_apk.sh"
+    APK="$(ls -t NoiseFit_Offline_v*.apk | head -1)"
 fi
 
 echo "=========================================================="
 echo " NoiseFit Offline - ADB Installer & Tester"
+echo " APK: $APK"
 echo "=========================================================="
 
 DEVICES=$(adb devices | grep -v "List of devices" | grep "device$" | awk '{print $1}')
@@ -25,7 +30,7 @@ fi
 DEVICE_ID=$(adb devices | grep -v "List of devices" | grep "device$" | head -n 1 | awk '{print $1}')
 echo "[+] Detected device: $DEVICE_ID"
 
-echo "[*] Installing NoiseFit Offline APK ($APK)..."
+echo "[*] Installing $APK ..."
 adb -s "$DEVICE_ID" install -r -g "$APK"
 
 echo "[*] Launching com.noisefit.offline.MainActivity..."
@@ -38,4 +43,4 @@ echo " Press Ctrl+C to exit logcat stream."
 echo "=========================================================="
 
 adb -s "$DEVICE_ID" logcat -c
-adb -s "$DEVICE_ID" logcat -s "BleManager:V" "MainActivity:V" "BluetoothGatt:V" "BluetoothLeScanner:V" "*:E"
+adb -s "$DEVICE_ID" logcat -s "NoiseOffline:V" "BluetoothGatt:V" "BluetoothLeScanner:V" "*:E"

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Host-side regression tests for the protocol layer (no device required).
+set -e
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$DIR"
+
+OUT="bin/test"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+
+echo "[*] Compiling protocol classes + tests..."
+javac -encoding UTF-8 -Xlint:-options \
+    -d "$OUT" \
+    src/com/noisefit/offline/Wear.java \
+    src/com/noisefit/offline/PbReader.java \
+    src/com/noisefit/offline/PbWriter.java \
+    src/com/noisefit/offline/NoiseProtocol.java \
+    test/WearDecodeTest.java
+
+echo "[*] Running tests..."
+java -cp "$OUT" com.noisefit.offline.WearDecodeTest

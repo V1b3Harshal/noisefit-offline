@@ -7,12 +7,22 @@ import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
 /**
- * Forwards phone notifications to the paired watch over BLE (SEWear id:179).
+ * Forwards phone notifications to the paired watch over BLE (SEND_APP_NOTIFICATION, SEWear id:179).
  * Requires the user to enable Notification Access for this app.
+ *
+ * <p>Watch-side limits (enforced before sending): title 50 chars, text 200 chars, ticker 50 chars.
  */
 public class NotificationForwarder extends NotificationListenerService {
 
-    public static final String TAG = "NoiseOffline";
+    public static final String TAG = BleManager.TAG;
+
+    private static final int MAX_TITLE = 50;
+    private static final int MAX_TEXT = 200;
+
+    /** Suppresses the watch buzz when the same notification is re-posted in quick succession. */
+    private static final long DEDUPE_WINDOW_MS = 10_000;
+    private String lastSignature = "";
+    private long lastSignatureMs = 0;
 
     @Override
     public void onListenerConnected() {
@@ -34,10 +44,26 @@ public class NotificationForwarder extends NotificationListenerService {
 
             Notification n = sbn.getNotification();
             Bundle ex = n.extras;
-            CharSequence t = ex != null ? ex.getCharSequence(Notification.EXTRA_TITLE) : null;
-            CharSequence tx = ex != null ? ex.getCharSequence(Notification.EXTRA_TEXT) : null;
-            String title = t != null ? t.toString() : "";
-            String text = tx != null ? tx.toString() : "";
+
+            // Media notifications belong to the music channel (id 195), not to notifications.
+            boolean hasMedia = ex != null && ex.get(Notification.EXTRA_MEDIA_SESSION) != null;
+            if (hasMedia) {
+                MainActivity.pushCurrentMusicStatic();
+                return;
+            }
+
+            // Progress/ongoing service notifications and group summaries are pure noise on a watch.
+            if ((n.flags & Notification.FLAG_ONGOING_EVENT) != 0) return;
+            if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+
+            String title = text(ex, Notification.EXTRA_TITLE, Notification.EXTRA_TITLE_BIG);
+            String text = text(ex, Notification.EXTRA_BIG_TEXT, Notification.EXTRA_TEXT);
+            if (text.isEmpty()) {
+                text = joinLines(ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES));
+            }
+            if (text.isEmpty()) {
+                text = text(ex, Notification.EXTRA_SUB_TEXT);
+            }
             if (title.isEmpty() && text.isEmpty()) return;
 
             String app;
@@ -48,19 +74,41 @@ public class NotificationForwarder extends NotificationListenerService {
                 app = pkg;
             }
 
-            // SDK truncation limits: title 50, text 200, ticker 50
-            if (title.length() > 50) title = title.substring(0, 50);
-            if (text.length() > 200) text = text.substring(0, 200);
+            String signature = app + "\u0000" + title + "\u0000" + text;
+            long now = System.currentTimeMillis();
+            if (signature.equals(lastSignature) && now - lastSignatureMs < DEDUPE_WINDOW_MS) {
+                return;
+            }
+            lastSignature = signature;
+            lastSignatureMs = now;
+
+            if (title.length() > MAX_TITLE) title = title.substring(0, MAX_TITLE);
+            if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT);
 
             MainActivity.staticLog("[NotifyFwd] " + app + " • " + title + " • " + text);
             MainActivity.forwardNotificationToWatch(app, title, text);
-
-            // If this notification carries a media session, also push music info
-            if (ex != null && ex.get(Notification.EXTRA_MEDIA_SESSION) != null) {
-                MainActivity.pushCurrentMusicStatic();
-            }
         } catch (Exception e) {
             Log.i(TAG, "[NotifyFwd] error: " + e);
         }
+    }
+
+    private static String text(Bundle ex, String... keys) {
+        if (ex == null) return "";
+        for (String k : keys) {
+            CharSequence cs = ex.getCharSequence(k);
+            if (cs != null && cs.length() > 0) return cs.toString();
+        }
+        return "";
+    }
+
+    private static String joinLines(CharSequence[] lines) {
+        if (lines == null || lines.length == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (CharSequence l : lines) {
+            if (l == null || l.length() == 0) continue;
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(l);
+        }
+        return sb.toString();
     }
 }

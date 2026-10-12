@@ -1,0 +1,181 @@
+package com.noisefit.offline;
+
+/*
+ * Host-side regression tests for the pure-protocol layer (no Android APIs involved).
+ *
+ * Run with ./test/run_tests.sh — compiles the protocol classes with javac and executes them
+ * on the JVM, so packet encoding/decoding can be verified without a phone or watch attached.
+ *
+ * The strongest assertions compare against payloads that the real watch has already accepted
+ * (captured in `adb logcat` during the 2025-10-12 live session).
+ */
+public class WearDecodeTest {
+
+    private static int failures = 0;
+    private static int checks = 0;
+
+    public static void main(String[] args) {
+        // ---------------------------------------------------------------- encoders
+        assertEquals("BLE config hello",
+                "08009A06020800", NoiseProtocol.toHexString(NoiseProtocol.makeBleConfig()));
+
+        assertEquals("requestDeviceBindState",
+                "0810", NoiseProtocol.toHexString(NoiseProtocol.makeRequestBindState()));
+
+        assertEquals("find watch (id 161)",
+                "08A101", NoiseProtocol.toHexString(NoiseProtocol.makeFindWatch()));
+
+        assertEquals("fitness type-id list (id 112)",
+                "0870", NoiseProtocol.toHexString(NoiseProtocol.makeRequestFitnessTypeIdList()));
+
+        assertEquals("fetch device info (id 32)",
+                "0820", NoiseProtocol.toHexString(NoiseProtocol.makeFetchDeviceInfo()));
+
+        assertEquals("fetch battery (id 33)",
+                "0821", NoiseProtocol.toHexString(NoiseProtocol.makeFetchBattery()));
+
+        // Byte-exact payload that the watch ACKed over the air (captured live 2025-10-12 08:16).
+        assertEquals("music push (id 195) matches the live-verified payload",
+                "08C30172580A5608021213556E6465722054686520496E666C75656E63651A25636F6D2E676F6F676C652E"
+                        + "616E64726F69642E617070732E796F75747562652E6D75736963220B43687269732042726F776E"
+                        + "2807300F38B80140015000",
+                NoiseProtocol.toHexString(NoiseProtocol.makeMusicPush(
+                        2, "Under The Influence", "Chris Brown",
+                        "com.google.android.apps.youtube.music", 7, 15, 1, 184)));
+
+        // Bind check must carry the QR key and device_verify=false.
+        String bindCheck = NoiseProtocol.toHexString(NoiseProtocol.makeRawSEWearBind("123456"));
+        assertTrue("bind check is id 17", bindCheck.startsWith("0811"));
+        assertTrue("bind check embeds the QR key", bindCheck.contains("343639303430"));
+
+        // Time sync is a valid SEWear with id 48 and a sane epoch.
+        byte[] timeSync = NoiseProtocol.makeApricotTimeSync();
+        assertEquals("time sync id", 48, Wear.messageId(timeSync));
+        long now = System.currentTimeMillis() / 1000;
+        assertTrue("time sync epoch is current",
+                Math.abs(epochFromTimeSync(timeSync) - now) < 120);
+
+        // ---------------------------------------------------------------- id decoding
+        assertEquals("id 300 needs a 2-byte varint", 300, Wear.messageId(hex("08AC02")));
+        assertEquals("id 195", 195, Wear.messageId(hex("08C301A00600")));
+        assertEquals("missing id", -1, Wear.messageId(hex("1800")));
+        assertEquals("error_code field", 0, Wear.errorCode(hex("08C301A00600")));
+
+        // ---------------------------------------------------------------- music commands
+        // Watch -> app SEND_MUSIC_CMD (id 193): SEWear{id:193, music{player_control_command:PAUSE}}
+        assertEquals("music control PAUSE", Wear.CTRL_PAUSE,
+                Wear.musicControl(hex("08C10172021002")));
+        assertEquals("music control NEXT", Wear.CTRL_NEXT,
+                Wear.musicControl(hex("08C10172021004")));
+        assertEquals("music control PLAY", Wear.CTRL_PLAY,
+                Wear.musicControl(hex("08C10172021001")));
+        assertEquals("music control volume up", Wear.CTRL_VOLUME_UP,
+                Wear.musicControl(hex("08C10172021005")));
+        assertEquals("player info is not a control", Wear.MUSIC_NOT_A_CONTROL,
+                Wear.musicControl(NoiseProtocol.makeMusicPush(2, "t", "a", "p", 1, 2, 3, 4)));
+        assertEquals("no music payload", Wear.MUSIC_ABSENT,
+                Wear.musicControl(hex("08C301A00600")));
+
+        // ---------------------------------------------------------------- bind echo
+        byte[] echo = bindEcho("123456", "30049", "aa:bb:cc:dd:ee:ff", "100000", "1.1.2",
+                "NoiseFit Curve_ABCD");
+        assertEquals("bind echo id", 17, Wear.messageId(echo));
+        assertEquals("bind echo verdict SUCCESS", Wear.BIND_OK, Wear.bindCheckResult(echo));
+        String identity = Wear.bindIdentity(echo);
+        assertTrue("identity carries the device name", identity.contains("NoiseFit Curve_ABCD"));
+        assertTrue("identity carries firmware", identity.contains("1.1.2"));
+        assertTrue("identity carries device number", identity.contains("30049"));
+        assertTrue("described envelope names the id", Wear.describe(echo).contains("BINDING_CHECK"));
+
+        byte[] failed = bindEcho("000000", "30049", "aa:bb:cc:dd:ee:ff", "100000", "1.1.2",
+                "NoiseFit Curve_ABCD", Wear.BIND_VERIFICATION_FAILED);
+        assertEquals("wrong key reports VERIFICATION_FAILED",
+                Wear.BIND_VERIFICATION_FAILED, Wear.bindCheckResult(failed));
+        assertEquals("verdict naming", "VERIFICATION_FAILED",
+                Wear.bindResultName(Wear.BIND_VERIFICATION_FAILED));
+
+        // ---------------------------------------------------------------- summary
+        System.out.println();
+        if (failures == 0) {
+            System.out.println("ALL " + checks + " CHECKS PASSED");
+        } else {
+            System.out.println(failures + " of " + checks + " CHECKS FAILED");
+            System.exit(1);
+        }
+    }
+
+    /** Build a watch-style BINDING_CHECK echo per the verified schema. */
+    private static byte[] bindEcho(String key, String deviceNumber, String mac, String serial,
+                                   String firmware, String name) {
+        return bindEcho(key, deviceNumber, mac, serial, firmware, name, Wear.BIND_OK);
+    }
+
+    private static byte[] bindEcho(String key, String deviceNumber, String mac, String serial,
+                                   String firmware, String name, int verdict) {
+        PbWriter check = new PbWriter();
+        check.writeBool(1, true);              // device_verify
+        check.writeString(2, key);             // bind_random_key
+        check.writeInt32(3, verdict);          // bind_check_result
+        check.writeString(4, deviceNumber);
+        check.writeString(5, mac);
+        check.writeString(6, serial);
+        check.writeString(7, firmware);
+        check.writeString(8, name);
+
+        PbWriter account = new PbWriter();
+        account.writeSubMessage(2, check.toByteArray());
+
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, 17);
+        wear.writeSubMessage(3, account.toByteArray());
+        return wear.toByteArray();
+    }
+
+    /** Pull SESystemTime.time_set.timestamp back out of a time-sync packet. */
+    private static long epochFromTimeSync(byte[] payload) {
+        PbReader wear = new PbReader(payload);
+        while (wear.hasMore()) {
+            PbReader.Field f = wear.nextField();
+            if (f == null) break;
+            if (f.number == Wear.F_SYSTEM_TIME) {
+                PbReader sysTime = new PbReader(f.rawBytes);
+                while (sysTime.hasMore()) {
+                    PbReader.Field g = sysTime.nextField();
+                    if (g == null) break;
+                    if (g.number == 1) {
+                        PbReader timeSet = new PbReader(g.rawBytes);
+                        while (timeSet.hasMore()) {
+                            PbReader.Field h = timeSet.nextField();
+                            if (h == null) break;
+                            if (h.number == 1) return h.varintValue;
+                        }
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static byte[] hex(String s) {
+        byte[] out = new byte[s.length() / 2];
+        for (int i = 0; i + 1 < s.length(); i += 2) {
+            out[i / 2] = (byte) ((Character.digit(s.charAt(i), 16) << 4)
+                    + Character.digit(s.charAt(i + 1), 16));
+        }
+        return out;
+    }
+
+    private static void assertEquals(String what, Object expected, Object actual) {
+        checks++;
+        if (expected == null ? actual == null : expected.equals(actual)) return;
+        failures++;
+        System.out.println("FAIL " + what + "\n  expected: " + expected + "\n  actual:   " + actual);
+    }
+
+    private static void assertTrue(String what, boolean cond) {
+        checks++;
+        if (cond) return;
+        failures++;
+        System.out.println("FAIL " + what);
+    }
+}

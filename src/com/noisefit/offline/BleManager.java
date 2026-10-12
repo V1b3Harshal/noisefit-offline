@@ -28,15 +28,24 @@ import java.util.UUID;
 /**
  * NoiseFit APRICOT protocol BLE manager (verified live against NoiseFit Curve).
  *
- * Channels:
- *   C1 = 16186f01 : watch -> app data + app flow-control ACKs
- *   C2 = 16186f02 : app -> watch data + watch status replies
+ * <p>Channels of service {@code 16186f00-...}:
+ * <ul>
+ *   <li>C1 = {@code 16186f01} : watch -&gt; app data, and app flow-control replies</li>
+ *   <li>C2 = {@code 16186f02} : app -&gt; watch data, and watch status replies</li>
+ *   <li>C3/C4/C5 : sport / settings / alexa</li>
+ * </ul>
  *
- * Flow control (6-byte frames):
- *   [00 00 00 00 NN 00] announce NN chunks      (both directions)
- *   [00 00 01 01 00 00] CONTINUE                (receiver acknowledges announce)
- *   [00 00 01 00 00 00] DONE                    (receiver acknowledges last chunk)
- *   [idx_lo idx_hi] + chunk-data                (each chunk)
+ * <p>Flow control (6-byte frames, both directions):
+ * <pre>
+ *   [00 00 00 00 NN 00]  announce NN chunks
+ *   [00 00 01 01 00 00]  CONTINUE — "send your chunk(s)"
+ *   [00 00 01 00 00 00]  DONE     — "received and parsed"
+ *   [00 00 01 02 00 00]  BUSY/retry request
+ *   [idx_lo idx_hi] + chunk data
+ * </pre>
+ *
+ * <p>Each channel keeps its own inbound assembly buffer, because the watch can start a transfer
+ * on C1 while an app-&gt;watch transfer is still in flight on C2.
  */
 @SuppressLint("MissingPermission")
 public class BleManager {
@@ -59,11 +68,23 @@ public class BleManager {
     public static final int STATE_CONNECTED    = 2;
     public static final int STATE_READY        = 3;
 
+    private static final int REQUESTED_MTU = 247;
+    private static final long CONTINUE_TIMEOUT_MS = 700;
+    private static final long INTER_CHUNK_MS = 100;
+    private static final long RECONNECT_DELAY_MS = 5000;
+    private static final int MAX_RECONNECT_ATTEMPTS = 20;
+
     public interface BleListener {
         void onDeviceDiscovered(BluetoothDevice device, int rssi, String name);
         void onConnectionStateChange(int state, String statusMessage);
-        void onPacketReceived(NoiseProtocol.Packet packet, byte[] rawBytes);
-        void onPacketSent(byte[] rawBytes);
+        /** A complete SEWear envelope arrived from the watch (already flow-acknowledged). */
+        void onWatchMessage(int id, byte[] payload);
+        /** Watch sent SEND_MUSIC_CMD (id 193) — one of the {@code Wear.CTRL_*} commands. */
+        void onMusicControl(int command);
+        /** Watch sent QUIT_MUSIC (id 194) — user left the watch's music panel. */
+        void onMusicQuit();
+        /** Watch sent REQUEST_MUSIC_STATE (id 192) — push the current player state. */
+        void onMusicStateRequest();
         void onLog(String logMessage);
     }
 
@@ -84,14 +105,53 @@ public class BleManager {
     private final Queue<byte[]> packetQueue = new LinkedList<>();
     private boolean sending = false;
 
-    private int expChunks = 0;
-    private int gotChunks = 0;
-    private final ByteArrayOutputStream assembly = new ByteArrayOutputStream();
-    private UUID assemblyChannel = null;
+    /** Set while waiting for the watch's CONTINUE frame for an announced transfer. */
+    private boolean awaitingContinue = false;
+    private Runnable continueTimeout;
+
+    /** Chunks of the transfer currently on the wire (null when idle). */
+    private byte[][] inFlightChunks;
+    private int inFlightSent;
+
+    private String lastKey = null;
+
+    /** Companion identity persisted across restarts (bind key + user id). */
+    private static final String PREFS = "noisefit_offline";
+    private static final String PREF_BIND_KEY = "bind_key";
+    private final android.content.SharedPreferences prefs;
+
+    /** Auto-reconnect after an unexpected drop (not after a user-initiated disconnect). */
+    private boolean autoReconnect = true;
+    private int reconnectAttempts = 0;
+    private BluetoothDevice lastDevice;
+
+    private final Inbound[] inbound = new Inbound[6];
+
+    /** Per-channel inbound chunk assembly state. */
+    private static final class Inbound {
+        int expected;
+        int received;
+        int nextIndex = 1;
+        final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+
+        void reset() {
+            expected = 0;
+            received = 0;
+            nextIndex = 1;
+            buffer.reset();
+        }
+
+        boolean active() {
+            return expected > 0;
+        }
+    }
 
     public BleManager(Context context, BleListener listener) {
         this.context = context;
         this.listener = listener;
+        for (int i = 0; i < inbound.length; i++) inbound[i] = new Inbound();
+        this.prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        this.lastKey = prefs.getString(PREF_BIND_KEY, null);
         BluetoothManager bm = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
         if (bm != null) bluetoothAdapter = bm.getAdapter();
     }
@@ -104,9 +164,50 @@ public class BleManager {
         return connectionState;
     }
 
+    public int getMtu() {
+        return mtu;
+    }
+
+    public String getLastKey() {
+        return lastKey;
+    }
+
+    /**
+     * Store the watch's QR {@code random=} key so a reconnect (or app restart) replays the same
+     * bind check instead of guessing — a wrong key returns VERIFICATION_FAILED.
+     */
+    public void setBindKey(String key) {
+        if (key == null || key.isEmpty()) return;
+        this.lastKey = key;
+        prefs.edit().putString(PREF_BIND_KEY, key).apply();
+    }
+
+    public void clearBindKey() {
+        this.lastKey = null;
+        prefs.edit().remove(PREF_BIND_KEY).apply();
+    }
+
+    public void setAutoReconnect(boolean enabled) {
+        this.autoReconnect = enabled;
+        if (enabled) reconnectAttempts = 0;
+    }
+
+    public boolean isAutoReconnect() {
+        return autoReconnect;
+    }
+
     private void logi(String msg) {
         Log.i(TAG, msg);
         mainHandler.post(() -> listener.onLog(msg));
+    }
+
+    private static int channelIndex(UUID u) {
+        if (UUID_CHAR_C1.equals(u)) return 1;
+        if (UUID_CHAR_C2.equals(u)) return 2;
+        if (UUID_CHAR_C3.equals(u)) return 3;
+        if (UUID_CHAR_C4.equals(u)) return 4;
+        if (UUID_CHAR_C5.equals(u)) return 5;
+        return 0;
     }
 
     // ---------------- SCAN ----------------
@@ -175,7 +276,9 @@ public class BleManager {
 
     public void connect(BluetoothDevice device) {
         stopScan();
-        disconnect();
+        teardownGatt();
+        lastDevice = device;
+        reconnectAttempts = 0;
         logi("[*] Connecting to " + device.getAddress() + " (" + device.getName() + ")");
         updateState(STATE_CONNECTING, "Connecting...");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -185,7 +288,15 @@ public class BleManager {
         }
     }
 
+    /** User-initiated disconnect: also disables the auto-reconnect for this drop. */
     public void disconnect() {
+        reconnectAttempts = MAX_RECONNECT_ATTEMPTS;
+        teardownGatt();
+        updateState(STATE_DISCONNECTED, "Disconnected");
+    }
+
+    private void teardownGatt() {
+        mainHandler.removeCallbacksAndMessages(null);
         try {
             if (bluetoothGatt != null) {
                 bluetoothGatt.disconnect();
@@ -195,11 +306,17 @@ public class BleManager {
         } catch (Exception ignored) {}
         packetQueue.clear();
         sending = false;
+        awaitingContinue = false;
+        inFlightChunks = null;
+        inFlightSent = 0;
         charC1 = null;
         charC2 = null;
-        expChunks = 0;
-        gotChunks = 0;
-        updateState(STATE_DISCONNECTED, "Disconnected");
+        for (Inbound in : inbound) {
+            if (in != null) in.reset();
+        }
+        if (connectionState != STATE_DISCONNECTED) {
+            updateState(STATE_DISCONNECTED, "Disconnected");
+        }
     }
 
     public void createBond() {
@@ -215,19 +332,25 @@ public class BleManager {
         @Override
         public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                reconnectAttempts = 0;
                 updateState(STATE_CONNECTED, "Connected — negotiating MTU");
-                logi("[+] GATT connected. Requesting MTU 247");
-                gatt.requestMtu(247);
+                logi("[+] GATT connected. Requesting MTU " + REQUESTED_MTU);
+                if (!gatt.requestMtu(REQUESTED_MTU)) {
+                    logi("[!] requestMtu refused — discovering services with default MTU");
+                    gatt.discoverServices();
+                }
             } else {
                 logi("[-] GATT disconnected (status=" + status + ")");
-                disconnect();
+                final BluetoothDevice failed = lastDevice;
+                teardownGatt();
+                maybeReconnect(failed, status);
             }
         }
 
         @Override
         public void onMtuChanged(BluetoothGatt gatt, int newMtu, int status) {
-            mtu = newMtu;
-            logi("[+] MTU = " + newMtu);
+            mtu = status == BluetoothGatt.GATT_SUCCESS ? newMtu : 23;
+            logi("[+] MTU = " + mtu + (status == BluetoothGatt.GATT_SUCCESS ? "" : " (negotiation failed, using default)"));
             gatt.discoverServices();
         }
 
@@ -253,7 +376,7 @@ public class BleManager {
             else logi("[+] Channels ready (C1=16186f01, C2=16186f02)");
             updateState(STATE_READY, "Device Ready");
 
-            // Official app behaviour: initiate with BLE config hello right after ready,
+            // Official app behaviour: initiate with the BLE config hello right after ready,
             // which prompts the watch to send its bind-state greeting.
             mainHandler.postDelayed(() -> {
                 logi("[*] Initiating handshake (BLE config hello)...");
@@ -276,6 +399,27 @@ public class BleManager {
         }
     };
 
+    private void maybeReconnect(BluetoothDevice device, int status) {
+        if (!autoReconnect || device == null) return;
+        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+            logi("[!] Giving up auto-reconnect after " + reconnectAttempts + " attempts");
+            return;
+        }
+        reconnectAttempts++;
+        logi(String.format("[*] Auto-reconnect %d/%d in %ds (drop status=%d)",
+                reconnectAttempts, MAX_RECONNECT_ATTEMPTS, RECONNECT_DELAY_MS / 1000, status));
+        mainHandler.postDelayed(() -> {
+            if (connectionState == STATE_DISCONNECTED) {
+                updateState(STATE_CONNECTING, "Reconnecting...");
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    bluetoothGatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+                } else {
+                    bluetoothGatt = device.connectGatt(context, false, gattCallback);
+                }
+            }
+        }, RECONNECT_DELAY_MS);
+    }
+
     private void enableNotify(BluetoothGatt gatt, BluetoothGattCharacteristic ch) {
         gatt.setCharacteristicNotification(ch, true);
         BluetoothGattDescriptor d = ch.getDescriptor(UUID_DESCRIPTOR_CCCD);
@@ -285,50 +429,191 @@ public class BleManager {
         }
     }
 
-    /**
-     * Reaction engine: mirrors the official app behaviour when the watch talks.
-     * Watch greeting after connect: SEWear{id:16, bindAccount{request_binding_status:true}}
-     * Official app then runs the FULL bind sequence.
-     */
-    private void handleWatchMessage(byte[] payload) {
-        if (payload == null || payload.length < 2) return;
-        int id = payload[1] & 0xFF; // SEWear id is field-1 varint right after 0x08 tag
+    // ---------------- INCOMING ENGINE ----------------
 
-        if (id == 16) {
-            logi("[*] Watch asked: ARE YOU BOUND? -> replaying full bind sequence");
-            autoBindSequence();
-        } else if (id == 0) {
-            logi("[*] Watch MTU/config ack (id:0)");
-        } else if (id == 17) {
-            logi("[*] Watch sent bind-check info (id:17) — replying id:18");
-            String key = lastKey != null ? lastKey : "880469";
-            mainHandler.postDelayed(() -> sendApricotPacket(NoiseProtocol.makeAppBindResult(key)), 400);
-        } else if (id == 48) {
-            logi("[*] Watch time ack (id:48)");
-        } else if (id == 27) {
-            logi("[*] Watch classic-BT status (id:27)");
-        } else if (id == 32 || id == 34) {
-            logi("[*] Device info received (id:" + id + "): " + decodeDeviceInfo(payload));
-        } else if (id == 33) {
-            logi("[*] Battery status (id:33): " + decodeBattery(payload));
-        } else if (id == 112 || id == 300 || id == 301 || id == 302) {
-            logi("[*] Fitness/health data frame (id:" + id + ", " + payload.length + " bytes)");
-        } else if (id == 130) {
-            logi("[*] Watch requests weather (id:130) -> pushing forecast (id:129)");
-            mainHandler.postDelayed(this::sendWeather, 400);
-        } else if (id == 161) {
-            logi("[*] Find-watch ack (id:161)");
-        } else if (id == 179) {
-            logi("[*] Notification ack (id:179)");
-        } else {
-            logi("[*] Watch message id:" + id + " (" + payload.length + "B)");
+    private void handleIncoming(UUID source, byte[] data) {
+        if (data == null || data.length == 0) return;
+        final int ch = channelIndex(source);
+        final Inbound in = inbound[ch];
+
+        // ---- 6-byte flow-control frames: [00 00 type code xx yy] ----
+        if (data.length == 6 && data[0] == 0 && data[1] == 0) {
+            int type = data[2] & 0xFF;
+            if (type == 0 && (data[3] & 0xFF) == 0) {
+                int n = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8);
+                in.reset();
+                in.expected = n;
+                logi(String.format("[<<< ANNOUNCE ch%d] %d chunk(s) — reply CONTINUE", ch, n));
+                rawWrite(source, ACK_CONTINUE);
+            } else if (type == 1) {
+                int code = data[3] & 0xFF;
+                switch (code) {
+                    case 0x00:
+                        onDoneFrame(ch);
+                        break;
+                    case 0x01:
+                        onContinueFrame(ch);
+                        break;
+                    case 0x02:
+                        logi(String.format("[<<< BUSY ch%d] watch asked for a retry", ch));
+                        break;
+                    default:
+                        logi(String.format("[<<< STATUS ch%d] code=%d", ch, code));
+                        break;
+                }
+            } else {
+                logi("[<<< 6B ch" + ch + "] " + NoiseProtocol.toHexString(data));
+            }
+            return;
         }
+
+        // ---- chunk frame: [idx_lo idx_hi] + chunk data ----
+        if (in.active() && data.length > 2) {
+            int idx = (data[0] & 0xFF) | ((data[1] & 0xFF) << 8);
+            if (idx != in.nextIndex) {
+                logi(String.format("[!] ch%d chunk idx %d but expected %d — assembling anyway",
+                        ch, idx, in.nextIndex));
+            }
+            in.nextIndex = idx + 1;
+            in.buffer.write(data, 2, data.length - 2);
+            in.received++;
+            logi(String.format("[<<< CHUNK ch%d] %d/%d (%dB)", ch, idx, in.expected, data.length - 2));
+            if (in.received >= in.expected) {
+                byte[] payload = in.buffer.toByteArray();
+                in.reset();
+                rawWrite(source, ACK_DONE);
+                logi("[<<< PAYLOAD] " + NoiseProtocol.toHexString(payload));
+                logi("[<<< DECODED] " + Wear.describe(payload));
+                handleWatchMessage(payload);
+            }
+            return;
+        }
+
+        logi("[<<< RAW ch" + ch + "] " + NoiseProtocol.toHexString(data));
     }
 
-    /** decode SEDevice{batteryStatus{capacity,chargeStatus}} fuzzy parse */
+    /** Watch acknowledged our transfer with DONE. */
+    private void onDoneFrame(int ch) {
+        if (ch == 2 && inFlightChunks != null && inFlightSent >= inFlightChunks.length) {
+            logi("[<<< DONE ch2] transfer accepted");
+            inFlightChunks = null;
+            inFlightSent = 0;
+            sending = false;
+            processQueue();
+            return;
+        }
+        logi(String.format("[<<< DONE ch%d]", ch));
+    }
+
+    /** Watch is ready for our chunks — send them now instead of waiting for the timeout. */
+    private void onContinueFrame(int ch) {
+        if (ch != 2 || !awaitingContinue || inFlightChunks == null) {
+            logi(String.format("[<<< CONTINUE ch%d]", ch));
+            return;
+        }
+        awaitingContinue = false;
+        if (continueTimeout != null) {
+            mainHandler.removeCallbacks(continueTimeout);
+            continueTimeout = null;
+        }
+        logi("[<<< CONTINUE ch2] watch ready — sending chunks");
+        sendChunk(0);
+    }
+
+    /**
+     * Reaction engine: mirrors the official app behaviour when the watch talks.
+     * Watch greeting after connect: SEWear{id:16, bindAccount{request_binding_status:true}}.
+     */
+    private void handleWatchMessage(byte[] payload) {
+        final int id = Wear.messageId(payload);
+        final int err = Wear.errorCode(payload);
+
+        switch (id) {
+            case 16:
+                logi("[*] Watch asked: ARE YOU BOUND? -> replaying full bind sequence");
+                autoBindSequence();
+                break;
+            case 17: {
+                int verdict = Wear.bindCheckResult(payload);
+                String identity = Wear.bindIdentity(payload);
+                logi("[*] Bind check echo (id:17) result=" + Wear.bindResultName(verdict)
+                        + (identity.isEmpty() ? "" : " — " + identity));
+                if (verdict == Wear.BIND_OK) {
+                    logi("[+] BOUND — sending bind result + time sync");
+                    mainHandler.postDelayed(() -> sendApricotPacket(
+                            NoiseProtocol.makeAppBindResult(lastKey)), 400);
+                    mainHandler.postDelayed(() -> sendApricotPacket(
+                            NoiseProtocol.makeApricotTimeSync()), 1200);
+                } else if (verdict == Wear.BIND_VERIFICATION_FAILED) {
+                    logi("[!] VERIFICATION_FAILED — the bind key is wrong.");
+                    logi("[!] Read 'random=' on the watch QR and bind again.");
+                }
+                break;
+            }
+            case 18:
+            case 48:
+                logi("[*] Watch ack (id:" + id + ") err=" + err);
+                break;
+            case 27:
+                logi("[*] Watch classic-BT status (id:27)");
+                break;
+            case 32:
+            case 34:
+                logi("[*] Device info (id:" + id + "): " + decodeDeviceInfo(payload));
+                break;
+            case 33:
+                logi("[*] Battery status (id:33): " + decodeBattery(payload));
+                break;
+            case 112:
+            case 113:
+            case 114:
+            case 115:
+            case 116:
+            case 123:
+                logi("[*] Fitness data frame (" + Wear.name(id) + ", " + payload.length + "B)");
+                break;
+            case 130:
+                logi("[*] Watch requests weather (id:130) -> pushing forecast (id:129)");
+                mainHandler.postDelayed(this::sendWeather, 400);
+                break;
+            case 161:
+                logi("[*] Find-watch ack (id:161)");
+                break;
+            case 179:
+                logi("[*] Notification ack (id:179)");
+                break;
+            case 192:
+                logi("[*] Watch requests music state (id:192)");
+                mainHandler.post(() -> listener.onMusicStateRequest());
+                break;
+            case 193: {
+                int cmd = Wear.musicControl(payload);
+                logi("[*] Watch music control (id:193): " + Wear.controlName(cmd));
+                if (cmd > 0) {
+                    final int c = cmd;
+                    mainHandler.post(() -> listener.onMusicControl(c));
+                }
+                break;
+            }
+            case 194:
+                logi("[*] Watch left the music panel (id:194)");
+                mainHandler.post(() -> listener.onMusicQuit());
+                break;
+            case 195:
+                logi("[*] Music info ack (id:195) err=" + err);
+                break;
+            default:
+                logi("[*] Watch message " + Wear.name(id) + " (" + payload.length + "B)");
+                break;
+        }
+
+        final int idOut = id;
+        mainHandler.post(() -> listener.onWatchMessage(idOut, payload));
+    }
+
+    /** decode SEDevice{batteryStatus{capacity,chargeStatus}} — identity echo is fuzzy on the wire. */
     private String decodeBattery(byte[] p) {
         try {
-            // look for nested: 12 04 08 <cap> 10 <charge> pattern
             for (int i = 0; i + 5 < p.length; i++) {
                 if ((p[i] & 0xFF) == 0x12 && (p[i + 1] & 0xFF) == 0x04
                         && (p[i + 2] & 0xFF) == 0x08) {
@@ -341,11 +626,9 @@ public class BleManager {
         return NoiseProtocol.toHexString(p);
     }
 
-    /** decode SEDevice info: v1.1.2 / 30049 / mac / serial */
+    /** decode SEDevice info: firmware / device number / mac / serial as length-prefixed ASCII. */
     private String decodeDeviceInfo(byte[] p) {
         try {
-            String hex = NoiseProtocol.toHexString(p);
-            // device strings appear as length-prefixed ASCII; extract printable runs
             StringBuilder sb = new StringBuilder();
             StringBuilder cur = new StringBuilder();
             for (byte b : p) {
@@ -358,114 +641,26 @@ public class BleManager {
             }
             if (cur.length() >= 2) sb.append("[").append(cur).append("]");
             String s = sb.toString().trim();
-            return s.isEmpty() ? hex : s;
+            return s.isEmpty() ? NoiseProtocol.toHexString(p) : s;
         } catch (Exception e) {
             return NoiseProtocol.toHexString(p);
         }
     }
 
-    private String lastKey = null;
-
-    /** Full official bind sequence with proper pacing (mirrors captured traffic). */
+    /** Full official bind sequence with the pacing observed in captured official-app traffic. */
     private void autoBindSequence() {
-        final String k = lastKey != null ? lastKey : "123456";
         sendApricotPacket(NoiseProtocol.makeBleConfig());
         mainHandler.postDelayed(() -> sendApricotPacket(NoiseProtocol.makeRequestBindState()), 700);
-        mainHandler.postDelayed(() -> sendApricotPacket(NoiseProtocol.makeRawSEWearBind(k)), 1500);
-        mainHandler.postDelayed(() -> sendApricotPacket(NoiseProtocol.makeAppBindResult(k)), 3200);
+
+        if (lastKey == null || lastKey.isEmpty()) {
+            // An already-bound watch must NOT be sent a bind check with a guessed key: a wrong key
+            // returns VERIFICATION_FAILED (3). Ask the user for the QR key instead of guessing.
+            logi("[!] Watch asked 'are you bound?' but no bind key is stored.");
+            logi("[!] Read 'random=' on the watch QR and tap APRICOT BIND to bind.");
+        } else {
+            mainHandler.postDelayed(() -> sendApricotPacket(NoiseProtocol.makeRawSEWearBind(lastKey)), 1500);
+        }
         mainHandler.postDelayed(() -> sendApricotPacket(NoiseProtocol.makeApricotTimeSync()), 4500);
-    }
-
-    // ---------------- INCOMING ENGINE ----------------
-
-    private void handleIncoming(UUID source, byte[] data) {
-        if (data == null || data.length == 0) return;
-        String hex = NoiseProtocol.toHexString(data);
-        int ch = source.equals(UUID_CHAR_C1) ? 1 : source.equals(UUID_CHAR_C2) ? 2 :
-                 source.equals(UUID_CHAR_C3) ? 3 : source.equals(UUID_CHAR_C4) ? 4 : 5;
-
-        if (data.length == 6 && data[0] == 0 && data[1] == 0) {
-            int code2 = data[2] & 0xFF;
-            if (code2 == 0 && (data[3] & 0xFF) == 0) {
-                int n = (data[4] & 0xFF) | ((data[5] & 0xFF) << 8);
-                expChunks = n;
-                gotChunks = 0;
-                assembly.reset();
-                assemblyChannel = source;
-                logi(String.format("[<<< ANNOUNCE ch%d] %d chunk(s) — reply CONTINUE", ch, n));
-                rawWrite(source, ACK_CONTINUE);
-            } else if (code2 == 1) {
-                logi(String.format("[<<< STATUS ch%d] code=%d", ch, data[4] & 0xFF));
-            } else {
-                logi("[<<< 6B ch" + ch + "] " + hex);
-            }
-            return;
-        }
-
-        if (expChunks > 0 && data.length > 2 && (data[0] & 0xFF) >= 1 && data[1] == 0) {
-            int idx = data[0] & 0xFF;
-            assembly.write(data, 2, data.length - 2);
-            gotChunks++;
-            logi(String.format("[<<< CHUNK ch%d] %d/%d (%dB)", ch, idx, expChunks, data.length - 2));
-            if (gotChunks >= expChunks) {
-                byte[] payload = assembly.toByteArray();
-                logi("[<<< PAYLOAD] " + NoiseProtocol.toHexString(payload));
-                logi("[<<< DECODED] " + decodeSEWear(payload));
-                rawWrite(assemblyChannel != null ? assemblyChannel : UUID_CHAR_C1, ACK_DONE);
-                mainHandler.post(() -> listener.onPacketReceived(null, payload));
-                expChunks = 0;
-                gotChunks = 0;
-                assembly.reset();
-                handleWatchMessage(payload);
-            }
-            return;
-        }
-
-        logi("[<<< RAW ch" + ch + "] " + hex);
-    }
-
-    private String decodeSEWear(byte[] pl) {
-        try {
-            int i = 0, id = -1;
-            while (i < pl.length) {
-                int key = 0, shift = 0;
-                while (i < pl.length) {
-                    int b = pl[i++] & 0xFF;
-                    key |= (b & 0x7F) << shift;
-                    if ((b & 0x80) == 0) break;
-                    shift += 7;
-                }
-                int f = key >> 3, w = key & 7;
-                if (w == 0) {
-                    int v = 0;
-                    shift = 0;
-                    while (i < pl.length) {
-                        int b = pl[i++] & 0xFF;
-                        v |= (b & 0x7F) << shift;
-                        if ((b & 0x80) == 0) break;
-                        shift += 7;
-                    }
-                    if (f == 1) id = v;
-                } else if (w == 2) {
-                    int ln = 0;
-                    shift = 0;
-                    while (i < pl.length) {
-                        int b = pl[i++] & 0xFF;
-                        ln |= (b & 0x7F) << shift;
-                        if ((b & 0x80) == 0) break;
-                        shift += 7;
-                    }
-                    if (f == 3) {
-                        int end = Math.min(pl.length, i + ln);
-                        return "SEWear{id:" + id + ", bindAccount:" + NoiseProtocol.toHexString(java.util.Arrays.copyOfRange(pl, i, end)) + "}";
-                    }
-                    i += ln;
-                } else break;
-            }
-            return "SEWear{id:" + id + "}";
-        } catch (Exception e) {
-            return "SEWear{decode_error}";
-        }
     }
 
     // ---------------- OUTGOING ENGINE ----------------
@@ -483,29 +678,63 @@ public class BleManager {
         }
         sending = true;
         final byte[] pkt = packetQueue.poll();
-        int chunkSize = Math.max(20, mtu - 2);
+        final int chunkSize = Math.max(20, mtu - 2);
         final int nChunks = (pkt.length + chunkSize - 1) / chunkSize;
-        logi("[>>> SEND] announce " + nChunks + " chunk(s) pkt=" + NoiseProtocol.toHexString(pkt));
+
+        final byte[][] chunks = new byte[nChunks][];
+        for (int i = 0; i < nChunks; i++) {
+            int off = i * chunkSize;
+            int len = Math.min(chunkSize, pkt.length - off);
+            chunks[i] = new byte[len + 2];
+            chunks[i][0] = (byte) ((i + 1) & 0xFF);
+            chunks[i][1] = (byte) (((i + 1) >> 8) & 0xFF);
+            System.arraycopy(pkt, off, chunks[i], 2, len);
+        }
+
+        inFlightChunks = chunks;
+        inFlightSent = 0;
+        awaitingContinue = true;
+        logi("[>>> ANNOUNCE] " + nChunks + " chunk(s) " + Wear.describe(pkt));
         rawWrite(UUID_CHAR_C2, new byte[]{0, 0, 0, 0, (byte) nChunks, 0});
-        mainHandler.postDelayed(() -> {
-            for (int idx = 1; idx <= nChunks; idx++) {
-                int off = (idx - 1) * chunkSize;
-                int len = Math.min(chunkSize, pkt.length - off);
-                final byte[] chunk = new byte[len + 2];
-                chunk[0] = (byte) idx;
-                chunk[1] = 0;
-                System.arraycopy(pkt, off, chunk, 2, len);
-                final int fi = idx;
-                mainHandler.postDelayed(() -> {
-                    logi(String.format("[>>> CHUNK %d/%d] %s", fi, nChunks, NoiseProtocol.toHexString(chunk)));
-                    rawWrite(UUID_CHAR_C2, chunk);
-                }, (long) (idx - 1) * 120);
+
+        // Correct behaviour is to wait for CONTINUE; fall back to sending anyway so a lost
+        // flow frame can never deadlock the app.
+        continueTimeout = () -> {
+            if (awaitingContinue) {
+                awaitingContinue = false;
+                logi("[!] No CONTINUE within " + CONTINUE_TIMEOUT_MS + "ms — sending chunks anyway");
+                sendChunk(0);
             }
+        };
+        mainHandler.postDelayed(continueTimeout, CONTINUE_TIMEOUT_MS);
+    }
+
+    private void sendChunk(final int index) {
+        if (inFlightChunks == null) {
+            sending = false;
+            processQueue();
+            return;
+        }
+        if (index >= inFlightChunks.length) {
+            inFlightSent = inFlightChunks.length;
+            // Wait for the watch's DONE; onDoneFrame() advances the queue. Timeout guards the
+            // case where the watch never replies.
             mainHandler.postDelayed(() -> {
-                sending = false;
-                processQueue();
-            }, (long) nChunks * 120 + 250);
-        }, 400);
+                if (inFlightChunks != null && inFlightSent >= inFlightChunks.length) {
+                    logi("[!] No DONE after last chunk — continuing with next packet");
+                    inFlightChunks = null;
+                    inFlightSent = 0;
+                    sending = false;
+                    processQueue();
+                }
+            }, 1500);
+            return;
+        }
+        logi(String.format("[>>> CHUNK %d/%d] %s", index + 1, inFlightChunks.length,
+                NoiseProtocol.toHexString(inFlightChunks[index])));
+        rawWrite(UUID_CHAR_C2, inFlightChunks[index]);
+        inFlightSent = index + 1;
+        mainHandler.postDelayed(() -> sendChunk(index + 1), INTER_CHUNK_MS);
     }
 
     public void rawWriteC1(byte[] data) {
@@ -514,8 +743,8 @@ public class BleManager {
 
     private void rawWrite(UUID target, byte[] data) {
         try {
-            BluetoothGattCharacteristic ch = target.equals(UUID_CHAR_C1) ? charC1
-                    : target.equals(UUID_CHAR_C2) ? charC2 : null;
+            BluetoothGattCharacteristic ch = UUID_CHAR_C1.equals(target) ? charC1
+                    : UUID_CHAR_C2.equals(target) ? charC2 : null;
             if (bluetoothGatt == null || ch == null) {
                 logi("[!] rawWrite: channel not ready (" + target.toString().substring(0, 8) + ")");
                 return;
@@ -536,19 +765,27 @@ public class BleManager {
     // ---------------- HIGH-LEVEL ----------------
 
     /**
-     * Full Apricot official bind sequence (mirrors captured official-app traffic):
-     *  1. BLE config hello (id 0)
-     *  2. requestDeviceBindState (id 16)
-     *  3. Bind check with random key (id 17)
-     *  4. App bind result SUCCESS (id 18)
-     *  5. Time sync (id 48)
+     * Full Apricot bind sequence (mirrors captured official-app traffic):
+     * <ol>
+     *   <li>BLE config hello (id 0)</li>
+     *   <li>requestDeviceBindState (id 16)</li>
+     *   <li>bind check with the watch's QR random key (id 17)</li>
+     *   <li>app bind result SUCCESS (id 18)</li>
+     *   <li>time sync (id 48)</li>
+     * </ol>
      */
     public void apricotBind(String key) {
         if (connectionState != STATE_READY) {
             logi("[!] Not connected/ready yet");
             return;
         }
-        lastKey = (key == null || key.isEmpty()) ? "123456" : key;
+        if (key != null && !key.isEmpty()) {
+            setBindKey(key);
+        }
+        if (lastKey == null || lastKey.isEmpty()) {
+            logi("[!] No bind key stored — read 'random=' on the watch QR screen and enter it above.");
+            return;
+        }
         logi("[*] APRICOT FULL BIND sequence, key=" + lastKey);
 
         sendApricotPacket(NoiseProtocol.makeBleConfig());
@@ -578,46 +815,43 @@ public class BleManager {
         sendApricotPacket(NoiseProtocol.makeBleConfig());
     }
 
-    // ---- Feature commands (Apricot ids from official SDK) ----
-
-    /** Vibrate/find watch: SEWear{id:161} */
+    /** Vibrate / light the watch screen: SEWear{id:161}. */
     public void findWatch() {
         logi("[*] Find-watch (vibrate) -> id:161");
         sendApricotPacket(NoiseProtocol.makeFindWatch());
     }
 
-    /** Fetch daily fitness/health data: SEWear{id:112} */
+    /** Ask the watch for its available fitness datasets: SEWear{id:112}. */
     public void fetchHealth() {
-        logi("[*] Fetch daily history data -> id:112");
-        sendApricotPacket(NoiseProtocol.makeFetchDailyData());
+        logi("[*] Request fitness type-id list -> id:112");
+        sendApricotPacket(NoiseProtocol.makeRequestFitnessTypeIdList());
     }
 
-    /** Fetch device info + battery: SEWear{id:32} */
+    /** Fetch device info: SEWear{id:32}. */
     public void fetchDeviceInfo() {
         logi("[*] Fetch device info -> id:32");
         sendApricotPacket(NoiseProtocol.makeFetchDeviceInfo());
     }
 
-    /** Fetch battery status: SEWear{id:33} */
+    /** Fetch battery: SEWear{id:33}. */
     public void fetchBattery() {
         logi("[*] Fetch battery -> id:33");
         sendApricotPacket(NoiseProtocol.makeFetchBattery());
     }
 
-    /** Push an app notification to the watch: SEWear{id:179} */
+    /** Push an app notification: SEWear{id:179}. */
     public void sendNotification(String app, String title, String text) {
         logi("[*] Push notification -> id:179 (" + app + " / " + title + ")");
         sendApricotPacket(NoiseProtocol.makeAppNotification(app, "Chat", title, text, title));
     }
 
-    /** Push weather forecast to the watch: SEWear{id:129} */
+    /** Push the daily forecast: SEWear{id:129}. Static offline values. */
     public void sendWeather() {
         logi("[*] Push weather forecast -> id:129");
-        // Static offline demo forecast. Replace with a live source if desired.
         sendApricotPacket(NoiseProtocol.makeWeatherPush("Local", 28, 22, 31, 55, 1, "Clear"));
     }
 
-    /** Push music player info to the watch: SEWear{id:195} */
+    /** Push music player state: SEWear{id:195}. */
     public void sendMusicInfo(int state, String title, String artist, String player,
                               int curVol, int totVol, int curProg, int totProg) {
         logi("[*] Push music info -> id:195: " + title + " / " + artist);

@@ -3,9 +3,15 @@ package com.noisefit.offline;
 import android.Manifest;
 import android.app.Activity;
 import android.bluetooth.BluetoothDevice;
+import android.content.ComponentName;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.format.DateFormat;
@@ -33,6 +39,9 @@ import java.util.Map;
  */
 public class MainActivity extends Activity implements BleManager.BleListener {
 
+    /** Default watch MAC for the lab's Curve unit; the scan list works for any watch. */
+    public static final String DEFAULT_WATCH_MAC = "AA:BB:CC:DD:EE:FF";
+
     private BleManager bleManager;
     private final List<BluetoothDevice> deviceList = new ArrayList<>();
     private final List<String> deviceDisplayList = new ArrayList<>();
@@ -44,19 +53,28 @@ public class MainActivity extends Activity implements BleManager.BleListener {
     private TextView tvLog;
     private ScrollView svLog;
     private EditText etRandomKey;
+    private Button btnAutoReconnect;
 
     private BluetoothDevice currentDevice;
 
     private static final int REQ_PERMISSIONS = 1001;
     private final List<String[]> pendingCmds = new ArrayList<>();
 
+    /** Set while the watch's music panel is open (cleared on QUIT_MUSIC id:194). */
+    private boolean musicPanelActive = false;
+    private long lastMusicPushMs = 0;
+    private static final long MUSIC_PUSH_MIN_INTERVAL_MS = 3000;
+
     /** Static instance for NotificationForwarder access. */
     public static MainActivity INSTANCE;
 
     public static void staticLog(String msg) {
-        android.util.Log.i("NoiseOffline", msg);
         MainActivity a = INSTANCE;
-        if (a != null) a.log(msg);
+        if (a != null) {
+            a.log(msg);
+        } else {
+            android.util.Log.i(BleManager.TAG, msg);
+        }
     }
 
     public static void forwardNotificationToWatch(String app, String title, String text) {
@@ -66,54 +84,10 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         }
     }
 
-    /** Read the current media session (needs Notification Access) and push it to the watch. */
+    /** Read the current media session and push it to the watch (used by the notifier). */
     public static void pushCurrentMusicStatic() {
         MainActivity a = INSTANCE;
-        if (a != null) a.pushCurrentMusic();
-    }
-
-    private void pushCurrentMusic() {
-        try {
-            android.media.session.MediaSessionManager msm =
-                    (android.media.session.MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE);
-            android.content.ComponentName cn = new android.content.ComponentName(this, NotificationForwarder.class);
-            java.util.List<android.media.session.MediaController> sessions = msm.getActiveSessions(cn);
-            if (sessions == null || sessions.isEmpty()) {
-                log("[!] No active media session");
-                return;
-            }
-            android.media.session.MediaController mc = sessions.get(0);
-            android.media.MediaMetadata md = mc.getMetadata();
-            android.media.session.PlaybackState ps = mc.getPlaybackState();
-
-            String title = "", artist = "", album = "";
-            if (md != null) {
-                title = safe(md.getString(android.media.MediaMetadata.METADATA_KEY_TITLE));
-                artist = safe(md.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST));
-                album = safe(md.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM));
-            }
-            String player = mc.getPackageName();
-            long pos = ps != null ? ps.getPosition() : 0;
-            long dur = md != null ? md.getLong(android.media.MediaMetadata.METADATA_KEY_DURATION) : 0;
-            int st = 5;
-            if (ps != null) {
-                switch (ps.getState()) {
-                    case android.media.session.PlaybackState.STATE_PLAYING: st = 2; break;
-                    case android.media.session.PlaybackState.STATE_PAUSED: st = 3; break;
-                    case android.media.session.PlaybackState.STATE_STOPPED: st = 4; break;
-                    default: st = 5; break;
-                }
-            }
-            log("[*] Music: [" + player + "] " + title + " — " + artist + " (" + (dur / 1000) + "s)");
-            bleManager.sendMusicInfo(st, title, artist, player,
-                    7, 15, (int) (pos / 1000), (int) (dur / 1000));
-        } catch (Exception e) {
-            log("[!] music read failed: " + e);
-        }
-    }
-
-    private static String safe(Object o) {
-        return o == null || "null".equals(String.valueOf(o)) ? "" : String.valueOf(o);
+        if (a != null) a.pushCurrentMusic(false);
     }
 
     @Override
@@ -123,10 +97,12 @@ public class MainActivity extends Activity implements BleManager.BleListener {
 
         bleManager = new BleManager(this, this);
 
-        // Build User Interface programmatically
         setContentView(createUi());
 
         checkAndRequestPermissions();
+        if (bleManager.getLastKey() != null) {
+            etRandomKey.setText(bleManager.getLastKey());
+        }
         log("[*] NoiseFit Offline Companion initialized.");
         log("[*] APRICOT protocol engine (C1=16186f01, C2=16186f02, flow-controlled chunks)");
         handleIntent(getIntent());
@@ -148,8 +124,10 @@ public class MainActivity extends Activity implements BleManager.BleListener {
      * ADB remote control:
      *   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd connect
      *   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd bind --es key 123456
-     *   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd hex2 --es hex 010008111a...
-     *   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd ack1 --es hex 000001000000
+     *   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd hex2 --es hex 08111A0C...
+     *   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd ack1 --es hex 000001010000
+     *   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd music
+     *   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd health
      */
     private void handleIntent(android.content.Intent it) {
         if (it == null) return;
@@ -173,6 +151,18 @@ public class MainActivity extends Activity implements BleManager.BleListener {
             case "ack1":
                 enqueue("ack1", hex);
                 break;
+            case "music":
+                enqueue("music", "");
+                break;
+            case "health":
+                enqueue("health", "");
+                break;
+            case "find":
+                enqueue("find", "");
+                break;
+            case "info":
+                enqueue("info", "");
+                break;
         }
     }
 
@@ -188,7 +178,7 @@ public class MainActivity extends Activity implements BleManager.BleListener {
     private void runCmd(String type, String val) {
         switch (type) {
             case "connect":
-                bleManager.connectByMac("AA:BB:CC:DD:EE:FF");
+                bleManager.connectByMac(DEFAULT_WATCH_MAC);
                 break;
             case "scan":
                 bleManager.startScan();
@@ -202,6 +192,21 @@ public class MainActivity extends Activity implements BleManager.BleListener {
                 break;
             case "ack1":
                 bleManager.rawWriteC1(hexToBytes(val));
+                break;
+            case "music":
+                pushCurrentMusic(true);
+                break;
+            case "health":
+                bleManager.fetchHealth();
+                break;
+            case "find":
+                bleManager.findWatch();
+                break;
+            case "info":
+                bleManager.fetchDeviceInfo();
+                bleManager.fetchBattery();
+                break;
+            default:
                 break;
         }
     }
@@ -222,13 +227,124 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         return out;
     }
 
+    // ---------------- music control (watch -> phone) ----------------
+
+    /** MediaController for the first active session, or null (needs Notification Access). */
+    private MediaController activeMediaController() {
+        try {
+            MediaSessionManager msm =
+                    (MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE);
+            if (msm == null) return null;
+            ComponentName cn = new ComponentName(this, NotificationForwarder.class);
+            List<MediaController> sessions = msm.getActiveSessions(cn);
+            if (sessions == null || sessions.isEmpty()) return null;
+            return sessions.get(0);
+        } catch (SecurityException e) {
+            log("[!] Media access denied — enable Notification Access for this app");
+            return null;
+        } catch (Exception e) {
+            log("[!] media session lookup failed: " + e);
+            return null;
+        }
+    }
+
+    /**
+     * Execute a SEND_MUSIC_CMD (id 193) from the watch against the phone's active player.
+     * playback.
+     */
+    private void applyMusicControl(int cmd) {
+        MediaController mc = activeMediaController();
+        if (mc == null) {
+            log("[!] No active media session — cannot apply " + Wear.controlName(cmd));
+            return;
+        }
+        try {
+            MediaController.TransportControls tc = mc.getTransportControls();
+            switch (cmd) {
+                case Wear.CTRL_PLAY: tc.play(); break;
+                case Wear.CTRL_PAUSE: tc.pause(); break;
+                case Wear.CTRL_PREV: tc.skipToPrevious(); break;
+                case Wear.CTRL_NEXT: tc.skipToNext(); break;
+                case Wear.CTRL_VOLUME_UP: adjustVolume(true); break;
+                case Wear.CTRL_VOLUME_DOWN: adjustVolume(false); break;
+                default:
+                    log("[!] Unknown music command: " + cmd);
+                    return;
+            }
+            musicPanelActive = true;
+            log("[*] Applied " + Wear.controlName(cmd) + " -> " + mc.getPackageName());
+            // Mirror the official app: report the resulting state back to the watch.
+            tvLog.postDelayed(() -> pushCurrentMusic(true), 500);
+        } catch (Exception e) {
+            log("[!] music control failed: " + e);
+        }
+    }
+
+    private void adjustVolume(boolean up) {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) return;
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                up ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                AudioManager.FLAG_SHOW_UI);
+    }
+
+    /**
+     * Read the current media session and push it to the watch as SYNC_MUSIC_INFO (id 195).
+     *
+     * @param force bypass the rate limit (user tapped the button, or we just applied a command)
+     */
+    private void pushCurrentMusic(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastMusicPushMs < MUSIC_PUSH_MIN_INTERVAL_MS) {
+            return;
+        }
+        try {
+            MediaController mc = activeMediaController();
+            if (mc == null) {
+                if (force) log("[!] No active media session");
+                return;
+            }
+            MediaMetadata md = mc.getMetadata();
+            PlaybackState ps = mc.getPlaybackState();
+
+            String title = "", artist = "";
+            if (md != null) {
+                title = safe(md.getString(MediaMetadata.METADATA_KEY_TITLE));
+                artist = safe(md.getString(MediaMetadata.METADATA_KEY_ARTIST));
+            }
+            String player = mc.getPackageName();
+            long pos = ps != null ? ps.getPosition() : 0;
+            long dur = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
+            int st = 5;
+            if (ps != null) {
+                switch (ps.getState()) {
+                    case PlaybackState.STATE_PLAYING: st = 2; break;
+                    case PlaybackState.STATE_PAUSED: st = 3; break;
+                    case PlaybackState.STATE_STOPPED: st = 4; break;
+                    default: st = 5; break;
+                }
+            }
+            log("[*] Music: [" + player + "] " + title + " — " + artist + " (" + (dur / 1000) + "s)");
+            bleManager.sendMusicInfo(st, title, artist, player,
+                    7, 15, (int) (pos / 1000), (int) (dur / 1000));
+            lastMusicPushMs = now;
+        } catch (Exception e) {
+            log("[!] music read failed: " + e);
+        }
+    }
+
+    private static String safe(Object o) {
+        return o == null || "null".equals(String.valueOf(o)) ? "" : String.valueOf(o);
+    }
+
+    // ---------------- UI ----------------
+
     private View createUi() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#121212"));
         root.setPadding(24, 24, 24, 24);
 
-        // Title Header
         TextView tvTitle = new TextView(this);
         tvTitle.setText("⚡ NOISEFIT OFFLINE CORE");
         tvTitle.setTextColor(Color.parseColor("#00E5FF"));
@@ -245,7 +361,6 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         tvSubtitle.setPadding(0, 4, 0, 16);
         root.addView(tvSubtitle);
 
-        // Status Card
         LinearLayout statusCard = new LinearLayout(this);
         statusCard.setOrientation(LinearLayout.VERTICAL);
         statusCard.setBackgroundColor(Color.parseColor("#1E1E1E"));
@@ -266,7 +381,6 @@ public class MainActivity extends Activity implements BleManager.BleListener {
 
         root.addView(statusCard);
 
-        // Scan Controls
         LinearLayout scanBar = new LinearLayout(this);
         scanBar.setOrientation(LinearLayout.HORIZONTAL);
         scanBar.setPadding(0, 16, 0, 8);
@@ -283,8 +397,8 @@ public class MainActivity extends Activity implements BleManager.BleListener {
 
         Button btnDirect = createButton("🔗 Connect Curve", "#00E5FF");
         btnDirect.setOnClickListener(v -> {
-            log("[*] Direct connect to target watch AA:BB:CC:DD:EE:FF...");
-            bleManager.connectByMac("AA:BB:CC:DD:EE:FF");
+            log("[*] Direct connect to target watch " + DEFAULT_WATCH_MAC + "...");
+            bleManager.connectByMac(DEFAULT_WATCH_MAC);
         });
         scanBar.addView(btnDirect, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -294,7 +408,6 @@ public class MainActivity extends Activity implements BleManager.BleListener {
 
         root.addView(scanBar);
 
-        // Discovered Devices List
         TextView tvListTitle = new TextView(this);
         tvListTitle.setText("Nearby Devices (Tap to connect):");
         tvListTitle.setTextColor(Color.parseColor("#AAAAAA"));
@@ -305,7 +418,7 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         ListView lvDevices = new ListView(this);
         deviceAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, deviceDisplayList);
         lvDevices.setAdapter(deviceAdapter);
-        lvDevices.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 260));
+        lvDevices.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 220));
         lvDevices.setBackgroundColor(Color.parseColor("#1A1A1A"));
         lvDevices.setOnItemClickListener((parent, view, position, id) -> {
             if (position >= 0 && position < deviceList.size()) {
@@ -316,7 +429,6 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         });
         root.addView(lvDevices);
 
-        // Pairing Settings: Random Key
         LinearLayout keyBar = new LinearLayout(this);
         keyBar.setOrientation(LinearLayout.HORIZONTAL);
         keyBar.setPadding(0, 12, 0, 8);
@@ -328,7 +440,8 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         keyBar.addView(tvKeyLabel);
 
         etRandomKey = new EditText(this);
-        etRandomKey.setText("123456");
+        etRandomKey.setText("");
+        etRandomKey.setHint("random= from watch QR");
         etRandomKey.setTextColor(Color.parseColor("#00E5FF"));
         etRandomKey.setBackgroundColor(Color.parseColor("#252525"));
         etRandomKey.setTextSize(13);
@@ -337,23 +450,18 @@ public class MainActivity extends Activity implements BleManager.BleListener {
 
         root.addView(keyBar);
 
-        // Primary Control Actions (Grid of buttons)
         LinearLayout actionRow1 = new LinearLayout(this);
         actionRow1.setOrientation(LinearLayout.HORIZONTAL);
         actionRow1.setPadding(0, 4, 0, 4);
 
         Button btnAutoPair = createButton("⚡ APRICOT BIND", "#00E676");
-        btnAutoPair.setOnClickListener(v -> {
-            String key = etRandomKey.getText().toString().trim();
-            bleManager.apricotBind(key);
-        });
+        btnAutoPair.setOnClickListener(v ->
+                bleManager.apricotBind(etRandomKey.getText().toString().trim()));
         actionRow1.addView(btnAutoPair, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
 
         Button btnUnlock = createButton("🔁 RETRY BIND", "#FFD600");
-        btnUnlock.setOnClickListener(v -> {
-            String key = etRandomKey.getText().toString().trim();
-            bleManager.apricotBind(key);
-        });
+        btnUnlock.setOnClickListener(v ->
+                bleManager.apricotBind(etRandomKey.getText().toString().trim()));
         actionRow1.addView(btnUnlock, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
 
         Button btnBond = createButton("🤝 OS Bond", "#FF4081");
@@ -373,19 +481,25 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         Button btnReconnect = createButton("🔌 Reconnect", "#E040FB");
         btnReconnect.setOnClickListener(v -> {
             log("[*] Reconnecting to target watch...");
-            bleManager.connectByMac("AA:BB:CC:DD:EE:FF");
+            bleManager.connectByMac(DEFAULT_WATCH_MAC);
         });
         actionRow2.addView(btnReconnect, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button btnDisconnect2 = createButton("✂ Disconnect", "#7C4DFF");
-        btnDisconnect2.setOnClickListener(v -> bleManager.disconnect());
-        actionRow2.addView(btnDisconnect2, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnAutoReconnect = createButton(autoReconnectLabel(), "#7C4DFF");
+        btnAutoReconnect.setOnClickListener(v -> {
+            boolean next = !bleManager.isAutoReconnect();
+            bleManager.setAutoReconnect(next);
+            btnAutoReconnect.setText(autoReconnectLabel());
+            log("[*] Auto-reconnect " + (next ? "ON" : "OFF"));
+        });
+        actionRow2.addView(btnAutoReconnect, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
 
         Button btnRemoveBond = createButton("🧹 Remove Bond", "#00B0FF");
         btnRemoveBond.setOnClickListener(v -> {
             try {
                 java.lang.reflect.Method m = BluetoothDevice.class.getMethod("removeBond");
-                BluetoothDevice d = android.bluetooth.BluetoothAdapter.getDefaultAdapter().getRemoteDevice("AA:BB:CC:DD:EE:FF");
+                BluetoothDevice d = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
+                        .getRemoteDevice(DEFAULT_WATCH_MAC);
                 Object r = m.invoke(d);
                 log("[*] removeBond -> " + r);
             } catch (Exception e) {
@@ -396,7 +510,6 @@ public class MainActivity extends Activity implements BleManager.BleListener {
 
         root.addView(actionRow2);
 
-        // Feature row: health, notification, vibrate, device info
         LinearLayout actionRow3 = new LinearLayout(this);
         actionRow3.setOrientation(LinearLayout.HORIZONTAL);
         actionRow3.setPadding(0, 4, 0, 4);
@@ -406,7 +519,8 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         actionRow3.addView(btnHealth, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button btnNotif = createButton("🔔 Notify", "#FFD600");
-        btnNotif.setOnClickListener(v -> bleManager.sendNotification("WhatsApp", "NoiseFit Offline", "Hello from our offline app!"));
+        btnNotif.setOnClickListener(v ->
+                bleManager.sendNotification("WhatsApp", "NoiseFit Offline", "Hello from our offline app!"));
         actionRow3.addView(btnNotif, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button btnFind = createButton("📳 Find", "#FF4081");
@@ -422,7 +536,6 @@ public class MainActivity extends Activity implements BleManager.BleListener {
 
         root.addView(actionRow3);
 
-        // Row 4: weather + notification access + forwarder status
         LinearLayout actionRow4 = new LinearLayout(this);
         actionRow4.setOrientation(LinearLayout.HORIZONTAL);
         actionRow4.setPadding(0, 4, 0, 4);
@@ -444,12 +557,11 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         actionRow4.addView(btnNotifAccess, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f));
 
         Button btnMusic = createButton("🎵 Music", "#FF6E40");
-        btnMusic.setOnClickListener(v -> pushCurrentMusic());
+        btnMusic.setOnClickListener(v -> pushCurrentMusic(true));
         actionRow4.addView(btnMusic, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f));
 
         root.addView(actionRow4);
 
-        // Protocol Traffic Log Viewer
         LinearLayout logHeader = new LinearLayout(this);
         logHeader.setOrientation(LinearLayout.HORIZONTAL);
         logHeader.setPadding(0, 16, 0, 4);
@@ -485,6 +597,10 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         return root;
     }
 
+    private String autoReconnectLabel() {
+        return bleManager != null && bleManager.isAutoReconnect() ? "🔁 Auto-Rec ON" : "🔁 Auto-Rec OFF";
+    }
+
     private Button createButton(String text, String colorHex) {
         Button b = new Button(this);
         b.setText(text);
@@ -492,14 +608,23 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         b.setTextColor(Color.BLACK);
         b.setTypeface(null, Typeface.BOLD);
         b.setTextSize(12);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(6, 4, 6, 4);
         b.setLayoutParams(lp);
         return b;
     }
 
+    // ---------------- logging ----------------
+
+    /** Log to logcat *and* the on-screen bus log (used for app-originated messages). */
     private void log(String msg) {
-        android.util.Log.i("NoiseOffline", msg);
+        android.util.Log.i(BleManager.TAG, msg);
+        append(msg);
+    }
+
+    /** UI-only append; BLE-layer messages already went to logcat via {@link BleManager}. */
+    private void append(String msg) {
         runOnUiThread(() -> {
             String time = DateFormat.format("HH:mm:ss", new Date()).toString();
             tvLog.append("[" + time + "] " + msg + "\n");
@@ -507,11 +632,12 @@ public class MainActivity extends Activity implements BleManager.BleListener {
         });
     }
 
+    // ---------------- BleListener ----------------
+
     @Override
     public void onDeviceDiscovered(BluetoothDevice device, int rssi, String name) {
         String addr = device.getAddress();
         if (deviceRssiMap.containsKey(addr)) {
-            // Update existing device with latest RSSI
             int idx = -1;
             for (int i = 0; i < deviceList.size(); i++) {
                 if (deviceList.get(i).getAddress().equals(addr)) {
@@ -538,6 +664,7 @@ public class MainActivity extends Activity implements BleManager.BleListener {
             tvStatus.setText("Status: " + statusMessage);
             if (state == BleManager.STATE_READY) {
                 tvStatus.setTextColor(Color.parseColor("#00E676"));
+                currentDevice = null;
                 Toast.makeText(this, "Watch Connected & Ready!", Toast.LENGTH_SHORT).show();
                 flushPending();
             } else if (state == BleManager.STATE_CONNECTED) {
@@ -552,26 +679,38 @@ public class MainActivity extends Activity implements BleManager.BleListener {
     }
 
     @Override
-    public void onPacketReceived(NoiseProtocol.Packet packet, byte[] rawBytes) {
-        if (packet != null) {
-            log(String.format("[<<< RX PACKET] Type=0x%02X Id=0x%02X Seq=%d Len=%d",
-                    packet.cmdType, packet.cmdId, packet.seq, packet.payload.length));
-
-            if (packet.cmdType == NoiseProtocol.CMD_TYPE_BIND && packet.cmdId == NoiseProtocol.CMD_BIND_CHECK) {
-                log("[<<< WATCH BIND NOTIFY] Pairing prompt active on watch!");
-            }
+    public void onWatchMessage(int id, byte[] payload) {
+        if (id == 17) {
+            String identity = Wear.bindIdentity(payload);
+            boolean bound = Wear.bindCheckResult(payload) == Wear.BIND_OK;
+            String label = (bound ? "BOUND ✓ " : "Device: ")
+                    + (identity.isEmpty() ? "NoiseFit watch" : identity);
+            runOnUiThread(() -> tvConnectedDevice.setText(label));
+        } else if (id == 32 || id == 34) {
+            runOnUiThread(() -> tvConnectedDevice.setText("Device: NoiseFit Curve (info received)"));
         }
-        log("    HEX: " + NoiseProtocol.toHexString(rawBytes));
     }
 
     @Override
-    public void onPacketSent(byte[] rawBytes) {
-        log("[>>> TX PACKET] " + NoiseProtocol.toHexString(rawBytes));
+    public void onMusicControl(int command) {
+        applyMusicControl(command);
+    }
+
+    @Override
+    public void onMusicQuit() {
+        musicPanelActive = false;
+        log("[*] Watch closed its music panel — stopping music sync");
+    }
+
+    @Override
+    public void onMusicStateRequest() {
+        musicPanelActive = true;
+        pushCurrentMusic(true);
     }
 
     @Override
     public void onLog(String logMessage) {
-        log(logMessage);
+        append(logMessage);
     }
 
     private void checkAndRequestPermissions() {
