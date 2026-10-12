@@ -16,7 +16,10 @@ javac -encoding UTF-8 -Xlint:-options \
     src/com/noisefit/offline/PbReader.java \
     src/com/noisefit/offline/PbWriter.java \
     src/com/noisefit/offline/NoiseProtocol.java \
-    test/WearDecodeTest.java
+    src/com/noisefit/offline/Fitness.java \
+    test/WearDecodeTest.java \
+    test/FitnessDecodeTest.java
 
 echo "[*] Running tests..."
 java -cp "$OUT" com.noisefit.offline.WearDecodeTest
+java -cp "$OUT" com.noisefit.offline.FitnessDecodeTest

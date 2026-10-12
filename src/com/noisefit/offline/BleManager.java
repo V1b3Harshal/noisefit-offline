@@ -22,6 +22,7 @@ import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Queue;
 import java.util.UUID;
 
@@ -75,6 +76,14 @@ public class BleManager {
     private static final long INTER_CHUNK_MS = 100;
     private static final long RECONNECT_DELAY_MS = 5000;
     private static final int MAX_RECONNECT_ATTEMPTS = 20;
+    /** Gap between health datasets, so the previous ACK lands before the next request. */
+    private static final long HEALTH_STEP_DELAY_MS = 800;
+    /**
+     * Settle time before the first health request. The catalog reply completes on C1 and we ACK it
+     * there; firing the next request immediately makes the watch answer BUSY because it is still
+     * digesting that ACK.
+     */
+    private static final long HEALTH_SETTLE_MS = 1200;
 
     public interface BleListener {
         void onDeviceDiscovered(BluetoothDevice device, int rssi, String name);
@@ -599,13 +608,22 @@ public class BleManager {
             case 33:
                 logi("[*] Battery status (id:33): " + decodeBattery(payload));
                 break;
-            case 112:
+            case 112: {
+                List<Fitness.TypeId> catalog = Fitness.parseCatalog(payload);
+                logi("[*] Health catalog: " + catalog.size() + " dataset(s)");
+                for (Fitness.TypeId t : catalog) logi("      " + t);
+                startHealthSync(catalog);
+                break;
+            }
             case 113:
+                logi("[*] Health " + Fitness.describe(payload));
+                onHealthDataset(payload);
+                break;
             case 114:
             case 115:
             case 116:
             case 123:
-                logi("[*] Fitness data frame (" + Wear.name(id) + ", " + payload.length + "B)");
+                logi("[*] Fitness frame (" + Wear.name(id) + ", " + payload.length + "B)");
                 break;
             case 130:
                 logi("[*] Watch requests weather (id:130) -> pushing forecast (id:129)");
@@ -878,6 +896,50 @@ public class BleManager {
     public void fetchHealth() {
         logi("[*] Request fitness type-id list -> id:112");
         sendApricotPacket(NoiseProtocol.makeRequestFitnessTypeIdList());
+    }
+
+    // ---------------- health archive (SEFitness) ----------------
+
+    private List<Fitness.TypeId> healthQueue;
+    private int healthIndex;
+    private boolean healthSyncing;
+
+    /**
+     * Pull the whole on-device health archive: one dataset per round trip, each ACKed (id 115)
+     * before the next is requested (id 113). Mirrors the official app's
+     * {@code FitnessParsing.getDailyDataByProgress} loop.
+     */
+    private void startHealthSync(List<Fitness.TypeId> catalog) {
+        if (catalog.isEmpty()) {
+            logi("[!] Health catalog is empty — nothing to sync");
+            return;
+        }
+        healthQueue = catalog;
+        healthIndex = 0;
+        healthSyncing = true;
+        mainHandler.postDelayed(this::requestNextHealthDataset, HEALTH_SETTLE_MS);
+    }
+
+    private void requestNextHealthDataset() {
+        if (!healthSyncing || healthQueue == null) return;
+        if (healthIndex >= healthQueue.size()) {
+            logi("[+] Health sync complete — " + healthQueue.size() + " dataset(s) pulled");
+            healthSyncing = false;
+            healthQueue = null;
+            return;
+        }
+        Fitness.TypeId t = healthQueue.get(healthIndex);
+        logi(String.format("[*] Health %d/%d -> %s", healthIndex + 1, healthQueue.size(), t));
+        sendApricotPacket(Fitness.makeRequest(t.raw));
+    }
+
+    /** A dataset arrived: ACK the id it carried, then ask for the next one. */
+    private void onHealthDataset(byte[] payload) {
+        if (!healthSyncing) return;
+        byte[] echo = Fitness.echoedTypeId(payload);
+        if (echo != null) sendApricotPacket(Fitness.makeConfirm(echo));
+        healthIndex++;
+        mainHandler.postDelayed(this::requestNextHealthDataset, HEALTH_STEP_DELAY_MS);
     }
 
     /**

@@ -169,9 +169,46 @@ Descriptor text: `/tmp/fs/fitness.proto.txt:88-118`. **These numbers go into fie
 | `EXAMINATION_RECORD_DATA` | 13 | | | |
 | `GOMORE_ALG_ACTIVITY_INDICATORS_DATA` | 14 | | | |
 
-The enum values 0..22 line up 1:1 with `SEFitness` payload field numbers 4..26 (both are in the
-same order), and 23..27 with payload fields 27..33 — useful cross-check when a log only shows the
-kind.
+### 2.2 Payload field -> dataset name is NOT arithmetic
+
+**Correction (verified on hardware 2025-10-12):** the payload field order and the
+`SEFitnessFunctionType` numbering agree only for payload fields 4..13. They then **diverge**:
+`effective_standing_data` is payload field 14 while `EFFECTIVE_STANDING_DATA` is enum **11**, and
+`offline_ecg_data` is payload field 16 while `OFFLINE_ECG_DATA` is enum **10**. Deriving the name as
+`field - 4` mislabels them, which was caught live (an EFFECTIVE_STANDING reply logged as
+`OFFLINE_ECG`). Use an explicit table — see `src/com/noisefit/offline/Fitness.FIELD_NAMES`.
+
+| payload field | dataset | enum |
+|---:|---|---:|
+| 4 | `daily_data` | 0 |
+| 5 | `sleep_data` | 1 |
+| 6 | `continuous_heart_rate_data` | 2 |
+| 7 | `offline_heart_rate_data` | 3 |
+| 8 | `continuous_blood_oxygen_data` | 4 |
+| 9 | `offline_blood_oxygen_data` | 5 |
+| 10 | `continuous_pressure_data` | 6 |
+| 11 | `offline_pressure_data` | 7 |
+| 12 | `continuous_temperature_data` | 8 |
+| 13 | `offline_temperature_data` | 9 |
+| 14 | `effective_standing_data` | **11** |
+| 15 | `activity_duration_data` | **12** |
+| 16 | `offline_ecg_data` | **10** |
+| 17 | `examination_record_data` | 13 |
+| 18 | `gomore_overalldaymovement_data` | — (no enum value) |
+| 19 | `gomore_sleep_result_data` | 15 |
+| 20 | `gomore_sleepnap_data_list_data` | 16 |
+| 21 | `gomore_healthy_score_data` | 17 |
+| 22 | `gomore_today_activity_indicators_data` | **14** |
+| 23 | `gomore_today_respiratoryrate_data` | 19 |
+| 24 | `gomore_auto_active_sport_data` | 20 |
+| 25 | `gomore_bodybattery_data` | 21 |
+| 26 | `gomore_stress_detection_data` | 22 |
+| 27 | `batteryData` | 23 |
+| 30 | `rriData` | **26** |
+| 31 | `hrvData` | **27** |
+| 32 | `heart_rate_sport_fivemin_after_data` | **25** |
+| 33 | `contiunous_rridata` | **24** |
+
 
 ---
 
