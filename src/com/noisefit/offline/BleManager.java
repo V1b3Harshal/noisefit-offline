@@ -393,6 +393,23 @@ public class BleManager {
                     }
                 }
             }
+            // Dump every service/characteristic we can see. Useful in general, and it is how we
+            // tell which SoC family this watch is (e.g. the SiFli DFU service UUID
+            // 00000000-0000-0000-6473-5f696c666973 spells "sifli" in the last two groups).
+            StringBuilder dump = new StringBuilder("[*] GATT services present:");
+            for (BluetoothGattService svc : gatt.getServices()) {
+                dump.append("\n      ").append(svc.getUuid());
+                for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
+                    dump.append("\n          ").append(ch.getUuid())
+                            .append(" props=0x").append(Integer.toHexString(ch.getProperties()));
+                }
+            }
+            logi(dump.toString());
+            String allUuids = dump.toString().toLowerCase();
+            logi("[*] SoC hints: sifli_dfu=" + allUuids.contains("6473")
+                    + " nordic_dfu=" + allUuids.contains("fe59")
+                    + " total_services=" + gatt.getServices().size());
+
             if (charC2 == null) logi("[!] C2 (16186f02) missing — cannot send");
             else logi("[+] Channels ready (C1=16186f01, C2=16186f02)");
             updateState(STATE_READY, "Device Ready");
