@@ -70,6 +70,8 @@ public class BleManager {
 
     private static final int REQUESTED_MTU = 247;
     private static final long CONTINUE_TIMEOUT_MS = 700;
+    private static final long BUSY_RETRY_DELAY_MS = 400;
+    private static final int MAX_BUSY_RETRIES = 3;
     private static final long INTER_CHUNK_MS = 100;
     private static final long RECONNECT_DELAY_MS = 5000;
     private static final int MAX_RECONNECT_ATTEMPTS = 20;
@@ -108,6 +110,8 @@ public class BleManager {
     /** Set while waiting for the watch's CONTINUE frame for an announced transfer. */
     private boolean awaitingContinue = false;
     private Runnable continueTimeout;
+
+    private int busyRetries = 0;
 
     /** Chunks of the transfer currently on the wire (null when idle). */
     private byte[][] inFlightChunks;
@@ -455,7 +459,7 @@ public class BleManager {
                         onContinueFrame(ch);
                         break;
                     case 0x02:
-                        logi(String.format("[<<< BUSY ch%d] watch asked for a retry", ch));
+                        onBusyFrame(ch);
                         break;
                     default:
                         logi(String.format("[<<< STATUS ch%d] code=%d", ch, code));
@@ -490,6 +494,37 @@ public class BleManager {
         }
 
         logi("[<<< RAW ch" + ch + "] " + NoiseProtocol.toHexString(data));
+    }
+
+    /** The watch is busy: re-announce the transfer instead of pushing chunks it cannot take yet. */
+    private void onBusyFrame(int ch) {
+        if (ch != 2 || !awaitingContinue || inFlightChunks == null) {
+            logi(String.format("[<<< BUSY ch%d] (no transfer waiting, ignored)", ch));
+            return;
+        }
+        if (busyRetries >= MAX_BUSY_RETRIES) {
+            logi("[!] Watch still busy after " + busyRetries + " re-announces — sending chunks anyway");
+            awaitingContinue = false;
+            clearContinueTimeout();
+            sendChunk(0);
+            return;
+        }
+        busyRetries++;
+        logi(String.format("[<<< BUSY ch2] watch busy — re-announcing (%d/%d)",
+                busyRetries, MAX_BUSY_RETRIES));
+        clearContinueTimeout();
+        awaitingContinue = false;
+        final byte[][] chunks = inFlightChunks;
+        mainHandler.postDelayed(() -> {
+            if (inFlightChunks == chunks) announceAndWait(chunks);
+        }, BUSY_RETRY_DELAY_MS);
+    }
+
+    private void clearContinueTimeout() {
+        if (continueTimeout != null) {
+            mainHandler.removeCallbacks(continueTimeout);
+            continueTimeout = null;
+        }
     }
 
     /** Watch acknowledged our transfer with DONE. */
@@ -667,8 +702,22 @@ public class BleManager {
 
     public void sendApricotPacket(byte[] packet) {
         if (packet == null || packet.length == 0) return;
+        if (bluetoothGatt == null || charC2 == null) {
+            warnLinkDown(packet);
+            return;
+        }
         packetQueue.add(packet);
         if (!sending) processQueue();
+    }
+
+    private long lastLinkWarnMs = 0;
+
+    /** Anything "sent" while the watch link is down is silently lost — say so loudly (rate-limited). */
+    private void warnLinkDown(byte[] packet) {
+        long now = System.currentTimeMillis();
+        if (now - lastLinkWarnMs < 5000) return;
+        lastLinkWarnMs = now;
+        logi("[!] No watch link — dropped outbound " + Wear.describe(packet));
     }
 
     private void processQueue() {
@@ -693,12 +742,16 @@ public class BleManager {
 
         inFlightChunks = chunks;
         inFlightSent = 0;
-        awaitingContinue = true;
+        busyRetries = 0;
         logi("[>>> ANNOUNCE] " + nChunks + " chunk(s) " + Wear.describe(pkt));
-        rawWrite(UUID_CHAR_C2, new byte[]{0, 0, 0, 0, (byte) nChunks, 0});
+        announceAndWait(chunks);
+    }
 
-        // Correct behaviour is to wait for CONTINUE; fall back to sending anyway so a lost
-        // flow frame can never deadlock the app.
+    /** Announce the transfer and wait for CONTINUE, with a timeout fallback so we never deadlock. */
+    private void announceAndWait(final byte[][] chunks) {
+        awaitingContinue = true;
+        clearContinueTimeout();
+        rawWrite(UUID_CHAR_C2, new byte[]{0, 0, 0, 0, (byte) chunks.length, 0});
         continueTimeout = () -> {
             if (awaitingContinue) {
                 awaitingContinue = false;
@@ -825,6 +878,20 @@ public class BleManager {
     public void fetchHealth() {
         logi("[*] Request fitness type-id list -> id:112");
         sendApricotPacket(NoiseProtocol.makeRequestFitnessTypeIdList());
+    }
+
+    /**
+     * Debug hook: feed a captured watch payload through the real inbound path, exactly as if the
+     * watch had sent it (flow control is skipped). Used to exercise reaction handlers on the bench.
+     */
+    public void injectWatchMessage(byte[] payload) {
+        if (payload == null || payload.length == 0) {
+            logi("[!] inject: empty payload");
+            return;
+        }
+        logi("[*] inject: " + payload.length + "B simulated watch payload");
+        logi("[<<< DECODED] " + Wear.describe(payload));
+        handleWatchMessage(payload);
     }
 
     /** Fetch device info: SEWear{id:32}. */

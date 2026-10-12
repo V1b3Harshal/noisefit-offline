@@ -132,6 +132,8 @@ public class MainActivity extends Activity implements BleManager.BleListener {
     private void handleIntent(android.content.Intent it) {
         if (it == null) return;
         String cmd = it.getStringExtra("cmd");
+        android.util.Log.i(BleManager.TAG, "[intent] received, cmd=" + cmd
+                + " extras=" + (it.getExtras() == null ? "none" : it.getExtras().keySet()));
         if (cmd == null) return;
         String key = it.getStringExtra("key");
         String hex = it.getStringExtra("hex");
@@ -163,11 +165,14 @@ public class MainActivity extends Activity implements BleManager.BleListener {
             case "info":
                 enqueue("info", "");
                 break;
+            case "inject":
+                enqueue("inject", hex);
+                break;
         }
     }
 
     private void enqueue(String type, String val) {
-        if ("connect".equals(type) || "scan".equals(type)
+        if ("connect".equals(type) || "scan".equals(type) || "inject".equals(type)
                 || bleManager.getConnectionState() == BleManager.STATE_READY) {
             runCmd(type, val);
         } else {
@@ -205,6 +210,9 @@ public class MainActivity extends Activity implements BleManager.BleListener {
             case "info":
                 bleManager.fetchDeviceInfo();
                 bleManager.fetchBattery();
+                break;
+            case "inject":
+                bleManager.injectWatchMessage(hexToBytes(val));
                 break;
             default:
                 break;
