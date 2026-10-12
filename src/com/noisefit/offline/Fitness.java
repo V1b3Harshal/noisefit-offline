@@ -279,29 +279,167 @@ public final class Fitness {
         public int frequency;
         public int[] samples = new int[0];
         public int max, min, resting;
-        public int width;        // 1 or 2 bytes per sample — inferred from the payload length
     }
 
     /**
      * Decode SEContinuousHeartRateData.
      *
-     * <p>Unlike the daily arrays this one is not proven byte-for-byte: a resting HR fits in one
-     * byte, so the width is inferred from whether the sample array length is consistent with the
-     * frequency and the value range, and reported in {@link HeartRate#width}.
+     * <p>HR is <b>1 byte/sample</b>: verified live — the id-113 reply carried a 288-byte array and
+     * {@code frequency=5}, i.e. 288 x 5min = exactly 1440min = 24h. (Sample widths are not uniform
+     * across datasets; see {@link #parseTemperature} for the 2-byte case.)
      */
     public static HeartRate parseHeartRate(byte[] hr) {
         HeartRate h = new HeartRate();
         if (hr == null) return h;
         h.frequency = varintAt(hr, 2);
-        byte[] raw = Wear.rawField(hr, 3);
         h.max = varintAt(hr, 4);
         h.min = varintAt(hr, 5);
         h.resting = varintAt(hr, 6);
-        if (raw != null) {
-            h.width = maxIndex(raw) > 0xFF ? 2 : 1;
-            h.samples = h.width == 2 ? u16be(raw) : u8(raw);
-        }
+        h.samples = u8(Wear.rawField(hr, 3));
         return h;
+    }
+
+    // ---------------------------------------------------------------- offline measurements
+
+    /** One on-demand measurement: {@code SEMeasureData{timestamp, value}}. */
+    public static final class Measure {
+        public final int timestamp;
+        public final int value;
+
+        Measure(int timestamp, int value) {
+            this.timestamp = timestamp;
+            this.value = value;
+        }
+
+        @Override
+        public String toString() {
+            return "@" + timestamp + "=" + value;
+        }
+    }
+
+    /**
+     * Parse an offline wrapper dataset — a {@code SEMeasureData.SEList}. Shared by offline SpO2
+     * (field 9), offline pressure (field 11) and offline temperature (field 13); the official app
+     * runs the identical loop for all three (docs/FITNESS_DATASETS.md §3).
+     */
+    public static List<Measure> parseOfflineMeasures(byte[] dataset) {
+        List<Measure> out = new ArrayList<>();
+        if (dataset == null) return out;
+        byte[] list = Wear.rawField(dataset, 2);        // measure_data_list
+        if (list == null) return out;
+        PbReader r = new PbReader(list);
+        while (r.hasMore()) {
+            PbReader.Field f = r.nextField();
+            if (f == null) break;
+            if (f.number != 1 || f.rawBytes == null) continue;   // repeated SEMeasureData
+            out.add(new Measure(varintAt(f.rawBytes, 1), varintAt(f.rawBytes, 2)));
+        }
+        return out;
+    }
+
+    // ---------------------------------------------------------------- byte-per-sample series
+
+    /** A 1-byte-per-sample series plus its sampling interval. */
+    public static final class Series {
+        public int frequency;
+        public int[] samples = new int[0];
+
+        public int sum() {
+            int t = 0;
+            for (int v : samples) t += v;
+            return t;
+        }
+    }
+
+    /** SEEffectiveStandingData (field 14) — 1 byte/sample. */
+    public static Series parseStanding(byte[] d) {
+        Series s = new Series();
+        if (d == null) return s;
+        s.frequency = varintAt(d, 2);
+        s.samples = u8(Wear.rawField(d, 3));
+        return s;
+    }
+
+    /** SEActivityDurationData (field 15) — 1 byte/sample plus 14 time/percentage pairs. */
+    public static final class ActivityDuration {
+        /** Category 0 = daily total, then the 13 sport categories, in proto field order. */
+        public static final String[] CATEGORIES = {
+                "daily", "running", "walking", "cycling", "swimming", "fitness", "outdoor",
+                "ball_game", "yoga", "winter", "dance", "aquatic", "leisure", "other",
+        };
+        public int frequency;
+        public int[] samples = new int[0];
+        public final int[] time = new int[CATEGORIES.length];
+        public final int[] pct = new int[CATEGORIES.length];
+    }
+
+    /** Decode SEActivityDurationData. Pairs run (4,5) (6,7) ... (30,31). */
+    public static ActivityDuration parseActivityDuration(byte[] d) {
+        ActivityDuration a = new ActivityDuration();
+        if (d == null) return a;
+        a.frequency = varintAt(d, 2);
+        a.samples = u8(Wear.rawField(d, 3));
+        for (int k = 0; k < ActivityDuration.CATEGORIES.length; k++) {
+            a.time[k] = varintAt(d, 4 + 2 * k);
+            a.pct[k] = varintAt(d, 5 + 2 * k);
+        }
+        return a;
+    }
+
+    /** SEContinuousBloodOxygenData (field 8) — 1 byte/sample series and hourly extremes. */
+    public static final class BloodOxygen {
+        public int frequency;
+        public int[] samples = new int[0];
+        public int max, min;
+        public int[] hourMax = new int[0];
+        public int[] hourMin = new int[0];
+    }
+
+    public static BloodOxygen parseBloodOxygen(byte[] d) {
+        BloodOxygen b = new BloodOxygen();
+        if (d == null) return b;
+        b.frequency = varintAt(d, 2);
+        b.samples = u8(Wear.rawField(d, 3));
+        b.max = varintAt(d, 4);
+        b.min = varintAt(d, 5);
+        b.hourMax = u8(Wear.rawField(d, 6));
+        b.hourMin = u8(Wear.rawField(d, 7));
+        return b;
+    }
+
+    /**
+     * SEContinuousTemperatureData (field 12) — the one continuous series that is <b>2 bytes
+     * big-endian</b> per sample (docs/FITNESS_DATASETS.md §6.1, FP:473). Copying the 1-byte
+     * decoder from SpO2 here would silently halve the resolution.
+     */
+    public static Series parseTemperature(byte[] d) {
+        Series s = new Series();
+        if (d == null) return s;
+        s.frequency = varintAt(d, 2);
+        s.samples = u16be(Wear.rawField(d, 3));
+        return s;
+    }
+
+    /** SERingBatteryData (field 27) — bit 7 = charging, bits 0..6 = capacity. */
+    public static final class Battery {
+        public int frequency;
+        public int[] capacity = new int[0];
+        public boolean[] charging = new boolean[0];
+    }
+
+    public static Battery parseBattery(byte[] d) {
+        Battery b = new Battery();
+        if (d == null) return b;
+        b.frequency = varintAt(d, 2);
+        int[] raw = u8(Wear.rawField(d, 3));
+        b.capacity = new int[raw.length];
+        b.charging = new boolean[raw.length];
+        for (int i = 0; i < raw.length; i++) {
+            // mask is ScanResult.TX_POWER_NOT_PRESENT (127), so >=128 is NOT "value - 128"
+            b.charging[i] = ((raw[i] >> 7) & 1) == 1;
+            b.capacity[i] = raw[i] & 0x7F;
+        }
+        return b;
     }
 
     // ---------------------------------------------------------------- describe
@@ -334,15 +472,64 @@ public final class Fitness {
             }
             case FIT_CONTINUOUS_HEART_RATE: {
                 HeartRate h = parseHeartRate(data);
-                return "CONTINUOUS_HEART_RATE " + h.samples.length + " samples ("
-                        + h.width + "B) max=" + h.max + " min=" + h.min + " resting=" + h.resting
-                        + " freq=" + h.frequency;
+                return "CONTINUOUS_HEART_RATE " + h.samples.length + " samples max=" + h.max
+                        + " min=" + h.min + " resting=" + h.resting + " freq=" + h.frequency
+                        + "min";
             }
             case FIT_OFFLINE_HEART_RATE:
                 return "OFFLINE_HEART_RATE " + countList(data, 2) + " measurements";
+            case FIT_CONTINUOUS_BLOOD_OXYGEN: {
+                BloodOxygen b = parseBloodOxygen(data);
+                return "CONTINUOUS_BLOOD_OXYGEN " + b.samples.length + " samples max=" + b.max
+                        + " min=" + b.min + " freq=" + b.frequency + "min";
+            }
+            case FIT_OFFLINE_BLOOD_OXYGEN:
+                return "OFFLINE_BLOOD_OXYGEN " + measures(data, "SpO2");
+            case FIT_OFFLINE_PRESSURE:
+                return "OFFLINE_PRESSURE " + measures(data, "stress");
+            case FIT_OFFLINE_TEMPERATURE:
+                return "OFFLINE_TEMPERATURE " + measures(data, "temp");
+            case FIT_CONTINUOUS_TEMPERATURE: {
+                Series s = parseTemperature(data);
+                return "CONTINUOUS_TEMPERATURE " + s.samples.length + " samples (2B BE) freq="
+                        + s.frequency + "min";
+            }
+            case FIT_EFFECTIVE_STANDING: {
+                Series s = parseStanding(data);
+                return "EFFECTIVE_STANDING " + s.samples.length + " samples total=" + s.sum()
+                        + " freq=" + s.frequency + "min";
+            }
+            case FIT_ACTIVITY_DURATION: {
+                ActivityDuration a = parseActivityDuration(data);
+                StringBuilder sb = new StringBuilder("ACTIVITY_DURATION ");
+                sb.append(a.samples.length).append(" samples freq=").append(a.frequency).append("min");
+                for (int k = 0; k < ActivityDuration.CATEGORIES.length; k++) {
+                    if (a.time[k] > 0) {
+                        sb.append(' ').append(ActivityDuration.CATEGORIES[k]).append('=')
+                                .append(a.time[k]);
+                    }
+                }
+                return sb.toString();
+            }
+            case FIT_RING_BATTERY: {
+                Battery b = parseBattery(data);
+                if (b.capacity.length == 0) return "RING_BATTERY (empty)";
+                int last = b.capacity.length - 1;
+                return "RING_BATTERY " + b.capacity.length + " samples latest=" + b.capacity[last]
+                        + (b.charging[last] ? " (charging)" : "") + " freq=" + b.frequency + "min";
+            }
             default:
                 return typeNameForField(field) + " " + n + "B";
         }
+    }
+
+    /** "n measurement(s), last @timestamp=value" summary of an offline wrapper dataset. */
+    private static String measures(byte[] data, String label) {
+        List<Measure> list = parseOfflineMeasures(data);
+        if (list.isEmpty()) return "0 measurements";
+        Measure last = list.get(list.size() - 1);
+        return list.size() + " measurement(s), last " + label + " " + last.value
+                + " @t=" + last.timestamp;
     }
 
     private static String typeNameForField(int field) {
@@ -438,12 +625,4 @@ public final class Fitness {
         return out;
     }
 
-    private static int maxIndex(byte[] b) {
-        int m = 0;
-        for (byte x : b) {
-            int v = x & 0xFF;
-            if (v > m) m = v;
-        }
-        return m;
-    }
 }

@@ -212,13 +212,70 @@ Descriptor text: `/tmp/fs/fitness.proto.txt:88-118`. **These numbers go into fie
 
 ---
 
-## 3. TODO (next sections, written incrementally)
+## 3. Handshake and request bytes (verified live 2025-10-12)
 
-* Which `SEFunctionId` (112/113/114/115/116/123) carries which `SEFitness` member — from the app's
-  own control flow.
-* Exact request bytes (hex) + where the offset/page field is used.
-* Per-dataset byte-level parse recipes (daily / sleep / HR / SpO2) with units.
-* Minimal implementation sequence.
+### 3.1 Which id carries what
+
+| id | direction | meaning |
+|---:|---|---|
+| 112 | app -> watch | bare `SEWear{id:112}` = "list your datasets" |
+| 112 | watch -> app | catalog: `SEFitness.fitness_type_id_list` = repeated `SEFitnessTypeId` |
+| 113 | app -> watch | `SEFitness.fitness_type_id` = request that exact dataset |
+| 113 | watch -> app | the dataset itself (whichever `SEFitness` payload field is set) |
+| 115 | app -> watch | `SEFitness.fitness_type_id` = ACK, then request the next entry |
+
+The id is **symmetric**: 113 is both the request and the reply. Evidence: the outbound builder
+calls `ParsingStateManager.addSendCmdStateListener(113, ...)` and `writeCmd(a.b(113, typeId))`
+(`ControlBleTools.java:1767-1772`), while the inbound dispatcher routes `case 113` to
+`FitnessParsing.parsingFitness(...)` (`BleParsing.java:2664-2666`). The ACK path is
+`writeCmd(a.a(115, typeId))` (`ControlBleTools.java:4701-4710`). Note `a.a(115, ...)` and
+`a.b(113, ...)` are byte-identical builders differing only in the id (`a.java:4020-4024` vs
+`a.java:4839-4843`).
+
+### 3.2 The pull loop
+
+`FitnessParsing.getDailyDataByProgress` (`FitnessParsing.java:85-104`) requests one catalog entry at
+a time and only advances on the command's SUCCEED callback — strictly sequential, never parallel.
+
+### 3.3 Request bytes
+
+The catalog entry is echoed back verbatim, so no `SETime` needs rebuilding: take the
+`SEFitnessTypeId` bytes out of the 112 reply and re-send them as field 1 of `SEFitness`.
+For `DAILY_DATA` on 2026-10-12 the proven-good request is:
+
+```
+08 71                      SEWear.id = 113
+4A 13                      SEWear.fitness (field 9), 19 bytes
+   0A 11                   SEFitness.fitness_type_id (field 1), 17 bytes
+      0A 0D 08 EA0F 10 0A 18 0C 20 00 28 00 30 00   SETime 2026-10-12 00:00:00
+      10 00               fitness_function_type = 0 (DAILY_DATA)
+```
+
+### 3.4 Sample widths are NOT uniform across datasets
+
+This is the single easiest thing to get wrong:
+
+* **2 bytes, big-endian** — `steps_data`/`distance_data`/`calorie_data` (daily, confirmed live) and
+  continuous **temperature**.
+* **1 byte, unsigned** — continuous HR (confirmed live: 288 bytes x `frequency=5min` = exactly 24h),
+  SpO2, standing, activity duration, body battery, battery, stress, HRV.
+
+Derivation for the 2-byte case: `BleUtils.bytes2HexString` emits `"AA BB CC "` and
+`BleUtils.byteStringEveryTwoToList` concatenates `str[i] + str[i+1]` as hex stepping `i += 2`
+(`BleUtils.java:72-84`), i.e. two bytes per value with the first as the high byte.
+
+### 3.5 Timing
+
+The watch answers **BUSY** if the next request is fired while it is still digesting the previous
+ACK. A settle delay is required after the 112 reply (1200 ms used in
+`BleManager.HEALTH_SETTLE_MS`) and between datasets otherwise the transfer stalls.
+
+Per-dataset field maps and the remaining recipes are in **`FITNESS_DATASETS.md`** (26 messages).
+
+**Units are UNKNOWN for most physiological values** — the SDK performs no arithmetic on sample
+values, so nothing in these code paths fixes a scale. Values are surfaced raw. Empirically SpO2
+decoded to 97 and stress to 41/54, which is consistent with percent and a 0-100 score, but that is
+inference, not proof.
 
 ## 4. Evidence
 

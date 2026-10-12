@@ -41,6 +41,39 @@ public class FitnessDecodeTest {
                     + "00000000000000000100000000000000000000000100010000000000000000000000"
                     + "00000000000000000000000000";
 
+    /** SEWear{id:113} OFFLINE_BLOOD_OXYGEN reply, captured live (SpO2 97). */
+    private static final String SPO2_REPLY =
+            "08714A214A1F0A110A0D08EA0F100A180C2003281E30211005120A0A0808AEDBB0D6"
+                    + "061061";
+
+    /** SEWear{id:113} OFFLINE_PRESSURE reply, captured live (2 readings). */
+    private static final String PRESSURE_REPLY =
+            "08714A2B5A290A110A0D08EA0F100A180C200A28113014100712140A0808849AB2D6"
+                    + "0610290A0808E3B0B2D6061036";
+
+    /** SEWear{id:113} EFFECTIVE_STANDING reply, captured live. */
+    private static final String STANDING_REPLY =
+            "08714A31722F0A110A0D08EA0F100A180C200028003000100B103C1A180000000000"
+                    + "00000000000000000000000000000000000000";
+
+    /** SEWear{id:113} ACTIVITY_DURATION reply, captured live. */
+    private static final String ACTIVITY_REPLY =
+            "08714A317A2F0A110A0D08EA0F100A180C200028003000100C103C1A180000000000"
+                    + "00000000000000000000000000000000000000";
+
+    /** SEWear{id:113} CONTINUOUS_HEART_RATE reply, captured live (288B series). */
+    private static final String HR_REPLY =
+            "08714ABF0232BC020A110A0D08EA0F100A180C200028003000100210051AA0020000"
+                    + "00000000000000000000000000000000000000000000000000000000000000000000"
+                    + "52000000000000000000000000000000000000000000000000000000000000000000"
+                    + "00000000000000000000000000000000000000000000000000000000000000000000"
+                    + "00000000000000000000000000000000000000000000000000000000000000000000"
+                    + "00000000000000000000000000000000000000000000000000000000000000000000"
+                    + "00000000000000000000000000000000000000000000000000000000000000000000"
+                    + "00000000000000000000000000000000000000000000000000000000000000000000"
+                    + "00000000000000000000000000000000000000000000000000000000000000000000"
+                    + "000000000000000000000000000020522852";
+
     /** The exact request that was hand-sent to the watch and answered with DAILY. */
     private static final String DAILY_REQUEST =
             "08714A130A110A0D08EA0F100A180C2000280030001000";
@@ -98,6 +131,44 @@ public class FitnessDecodeTest {
         assertEquals("distance at hour 10 tracks steps", 28, d.distance[10]);
         assertEquals("calories at hour 4", 1, d.calorie[4]);
         assertEquals("nothing recorded at hour 0", 0, d.steps[0]);
+
+
+        // ---------------------------------------------------------------- other datasets
+        // Recipes from docs/FITNESS_DATASETS.md (offline wrapper = {timestamp,value} list;
+        // standing/activity = 1 byte/sample).
+        List<Fitness.Measure> spo2 = Fitness.parseOfflineMeasures(
+                Fitness.datasetBytes(Wear.rawField(hex(SPO2_REPLY), Fitness.WEAR_FITNESS)));
+        assertEquals("offline SpO2 measurement count", 1, spo2.size());
+        assertEquals("offline SpO2 value", 97, spo2.get(0).value);
+        assertTrue("offline SpO2 has a sane epoch", spo2.get(0).timestamp > 1_700_000_000);
+
+        List<Fitness.Measure> stress = Fitness.parseOfflineMeasures(
+                Fitness.datasetBytes(Wear.rawField(hex(PRESSURE_REPLY), Fitness.WEAR_FITNESS)));
+        assertEquals("offline pressure measurement count", 2, stress.size());
+        assertEquals("first stress reading", 41, stress.get(0).value);
+        assertEquals("second stress reading", 54, stress.get(1).value);
+
+        Fitness.Series standing = Fitness.parseStanding(
+                Fitness.datasetBytes(Wear.rawField(hex(STANDING_REPLY), Fitness.WEAR_FITNESS)));
+        assertEquals("standing samples", 24, standing.samples.length);
+        assertEquals("standing frequency", 60, standing.frequency);
+        assertEquals("standing total (idle watch)", 0, standing.sum());
+
+        Fitness.ActivityDuration act = Fitness.parseActivityDuration(
+                Fitness.datasetBytes(Wear.rawField(hex(ACTIVITY_REPLY), Fitness.WEAR_FITNESS)));
+        assertEquals("activity samples", 24, act.samples.length);
+        assertEquals("activity frequency", 60, act.frequency);
+        assertEquals("14 activity categories", 14, Fitness.ActivityDuration.CATEGORIES.length);
+        assertEquals("absent scalars read as -1", -1, act.time[0]);
+
+        // HR is 1 byte/sample: 288 samples x 5min must be exactly 24h.
+        Fitness.HeartRate hr = Fitness.parseHeartRate(
+                Fitness.datasetBytes(Wear.rawField(hex(HR_REPLY), Fitness.WEAR_FITNESS)));
+        assertEquals("HR samples", 288, hr.samples.length);
+        assertEquals("HR frequency is 5min", 5, hr.frequency);
+        assertEquals("HR spans exactly 24h", 1440, hr.samples.length * hr.frequency);
+        assertEquals("HR max", 82, hr.max);
+        assertEquals("HR min", 82, hr.min);
 
         // ---------------------------------------------------------------- summary + echo
         assertTrue("describe names the dataset",
