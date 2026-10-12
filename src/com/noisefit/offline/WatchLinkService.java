@@ -6,9 +6,11 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.media.AudioManager;
@@ -54,6 +56,12 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private static final int LOG_RING_MAX = 300;
     private static final long MUSIC_PUSH_MIN_INTERVAL_MS = 3000;
     /** Album art is pushed as a square PNG this big; see {@link #albumArt}. */
+    /**
+     * {@code AudioManager.VOLUME_CHANGED_ACTION}. Spelled out because the constant is a hidden
+     * API and javac cannot resolve it; the string is stable and is what the system broadcasts.
+     */
+    private static final String VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION";
+
     /** SEPlayerInfo.SEState.NO_MUSIC_PLAYING -- sent when nothing is playing. */
     private static final int STATE_NO_MUSIC_PLAYING = 5;
     private static final int ART_SIZE = 48;
@@ -136,6 +144,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
      * firmware update ever implements it.
      */
     private static volatile boolean albumArtEnabled = false;
+    private MediaController lastController = null;
+    private MediaController.Callback mediaCallback = null;
+    private int lastPushedState = -1;
     private String artKey = null;
     private byte[] artBytes = null;
     /** Key of the art the watch already holds, so we do not re-send it on every state poll. */
@@ -148,6 +159,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         instance = this;
         createChannel();
         ble = new BleManager(this, this);
+        registerReceiver(volumeReceiver, new IntentFilter(VOLUME_CHANGED_ACTION));
     }
 
     @Override
@@ -191,6 +203,16 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     @Override
     public void onDestroy() {
+        try {
+            unregisterReceiver(volumeReceiver);
+        } catch (Exception ignored) {
+            // never registered
+        }
+        if (mediaCallback != null && lastController != null) {
+            try {
+                lastController.unregisterCallback(mediaCallback);
+            } catch (Exception ignored) { }
+        }
         if (ble != null) ble.disconnect();
         if (instance == this) instance = null;
         stopForegroundCompat();
@@ -544,15 +566,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             String player = mc.getPackageName();
             long pos = ps != null ? ps.getPosition() : 0;
             long dur = md != null ? md.getLong(MediaMetadata.METADATA_KEY_DURATION) : 0;
-            int st = STATE_NO_MUSIC_PLAYING;
-            if (ps != null) {
-                switch (ps.getState()) {
-                    case PlaybackState.STATE_PLAYING: st = 2; break;
-                    case PlaybackState.STATE_PAUSED: st = 3; break;
-                    case PlaybackState.STATE_STOPPED: st = 4; break;
-                    default: st = STATE_NO_MUSIC_PLAYING; break;
-                }
-            }
+            int st = ps == null ? STATE_NO_MUSIC_PLAYING : playState(ps);
             // Real stream volume -- this used to be hardcoded (7, 15), which is why the watch's
             // volume slider never moved however much the phone's volume changed.
             int vol = volume();
@@ -563,6 +577,8 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             ble.sendMusicInfo(st, title, artist, player,
                     vol, maxVol, (int) (pos / 1000), (int) (dur / 1000), art);
             lastMusicPushMs = now;
+            lastPushedState = st;
+            bindMediaCallbacks(mc);
         } catch (Exception e) {
             logLine("[!] music read failed: " + e);
         }
@@ -621,6 +637,83 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             return null;
         }
     }
+
+    /**
+     * Map a PlaybackState onto SEPlayerInfo.SEState.
+     *
+     * <p>A track change passes through transient states (BUFFERING, SKIPPING_*, SEEKING). Treating
+     * those as NO_MUSIC_PLAYING made the watch flip its play/pause button mid-change and leave it
+     * stuck showing the wrong one, so anything that means "the user intends to play" maps to
+     * PLAYING.
+     */
+    private static int playState(PlaybackState ps) {
+        switch (ps.getState()) {
+            case PlaybackState.STATE_PLAYING:
+            case PlaybackState.STATE_BUFFERING:
+            case PlaybackState.STATE_FAST_FORWARDING:
+            case PlaybackState.STATE_REWINDING:
+            case PlaybackState.STATE_SKIPPING_TO_NEXT:
+            case PlaybackState.STATE_SKIPPING_TO_PREVIOUS:
+            case PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM:
+                return 2;                       // PLAYING
+            case PlaybackState.STATE_PAUSED:
+                return 3;                       // PAUSE
+            case PlaybackState.STATE_STOPPED:
+            case PlaybackState.STATE_ERROR:
+                return 4;                       // STOP
+            default:
+                return STATE_NO_MUSIC_PLAYING;  // NONE
+        }
+    }
+
+    /**
+     * Subscribe to the active controller so the watch is pushed the moment something actually
+     * changes, instead of only when its panel polls (every 3s) — which is what left the play/pause
+     * button stale after a track change.
+     */
+    private void bindMediaCallbacks(MediaController mc) {
+        if (mc == lastController) return;
+        if (lastController != null && mediaCallback != null) {
+            try {
+                lastController.unregisterCallback(mediaCallback);
+            } catch (Exception ignored) {
+                // controller already gone
+            }
+        }
+        lastController = mc;
+        if (mc == null) return;
+        if (mediaCallback == null) {
+            mediaCallback = new MediaController.Callback() {
+                @Override
+                public void onMetadataChanged(MediaMetadata md) {
+                    pushCurrentMusic(true);     // new track: title/state are stale right now
+                }
+
+                @Override
+                public void onPlaybackStateChanged(PlaybackState ps) {
+                    // Real transitions (play/pause/stop) go out immediately; position-only
+                    // updates stay rate-limited so we do not flood the link.
+                    int st = ps == null ? STATE_NO_MUSIC_PLAYING : playState(ps);
+                    if (st != lastPushedState) pushCurrentMusic(true);
+                    else pushCurrentMusic(false);
+                }
+            };
+        }
+        mc.registerCallback(mediaCallback, mainHandler);
+    }
+
+    /**
+     * Volume is not part of the media session, so a volume change produces no callback. Without
+     * this the watch's volume readout lagged up to a full poll interval.
+     */
+    private final BroadcastReceiver volumeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (VOLUME_CHANGED_ACTION.equals(intent.getAction())) {
+                pushCurrentMusic(false);
+            }
+        }
+    };
 
     /** Phone's current music-stream volume, or 0. */
     private int volume() {
