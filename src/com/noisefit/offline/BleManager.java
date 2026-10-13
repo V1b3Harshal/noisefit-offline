@@ -102,6 +102,8 @@ public class BleManager {
         void onMusicQuit();
         /** Watch sent REQUEST_MUSIC_STATE (id 192) — push the current player state. */
         void onMusicStateRequest();
+        /** Watch sent WEAR_SEND_FIND_PHONE (id 160); mode 0 = FIND_START, 1 = FIND_STOP. */
+        void onFindPhone(int mode);
         void onLog(String logMessage);
     }
 
@@ -670,6 +672,18 @@ public class BleManager {
                 logi("[*] Watch requests weather (id:130) -> pushing forecast (id:129)");
                 mainHandler.postDelayed(this::sendWeather, 400);
                 break;
+            case 160: {
+                // SEWear.micro_function(12).find_phone_mode(1); SEFindPhoneMode: 0=START 1=STOP
+                byte[] mf = Wear.rawField(payload, 12);
+                int mode = mf == null ? -1 : varintField(mf, 1);
+                logi("[*] Watch asks to find the phone (id:160) mode=" + mode
+                        + (mode == 0 ? " START" : mode == 1 ? " STOP" : " (unknown)"));
+                if (mode == 0 || mode == 1) {
+                    final int m = mode;
+                    mainHandler.post(() -> listener.onFindPhone(m));
+                }
+                break;
+            }
             case 161:
                 logi("[*] Find-watch ack (id:161)");
                 break;

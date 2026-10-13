@@ -11,9 +11,12 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.net.Uri;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.media.RingtoneManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -213,6 +216,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 lastController.unregisterCallback(mediaCallback);
             } catch (Exception ignored) { }
         }
+        stopFindPhone();
         if (ble != null) ble.disconnect();
         if (instance == this) instance = null;
         stopForegroundCompat();
@@ -752,6 +756,71 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     @Override
     public void onWatchMessage(int id, byte[] payload) {
         for (UiListener l : uiListeners) l.onServiceWatchMessage(id, payload);
+    }
+
+    // ---------------- find my phone (watch -> phone, id 160) ----------------
+
+    private MediaPlayer findPhonePlayer;
+    private final Runnable findPhoneTimeout = () -> {
+        log("[*] FIND MY PHONE: auto-stop after 60s");
+        stopFindPhone();
+    };
+
+    /**
+     * Ring the phone at full alarm volume until the watch sends FIND_STOP.
+     *
+     * <p>The alarm stream is deliberate: it ignores ringer mode, so the phone is findable even
+     * when it is silenced — which is the whole point. Auto-stops after 60s so a lost STOP cannot
+     * leave it ringing forever.
+     */
+    private void startFindPhone() {
+        if (findPhonePlayer != null) return;
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am != null) {
+                am.setStreamVolume(AudioManager.STREAM_ALARM,
+                        am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0);
+            }
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            findPhonePlayer = new MediaPlayer();
+            findPhonePlayer.setDataSource(this, uri);
+            findPhonePlayer.setAudioStreamType(AudioManager.STREAM_ALARM);
+            findPhonePlayer.setLooping(true);
+            findPhonePlayer.prepare();
+            findPhonePlayer.start();
+            mainHandler.removeCallbacks(findPhoneTimeout);
+            mainHandler.postDelayed(findPhoneTimeout, 60_000);
+            log("[*] FIND MY PHONE: ringing at max alarm volume");
+        } catch (Exception e) {
+            log("[!] find-phone failed: " + e);
+            findPhonePlayer = null;
+        }
+    }
+
+    private void stopFindPhone() {
+        mainHandler.removeCallbacks(findPhoneTimeout);
+        if (findPhonePlayer == null) return;
+        try {
+            findPhonePlayer.stop();
+        } catch (Exception ignored) {
+            // already stopped
+        }
+        findPhonePlayer.release();
+        findPhonePlayer = null;
+        log("[*] FIND MY PHONE: stopped");
+    }
+
+    /** Entry point for the debug/ADB hook. */
+    public void triggerFindPhone(boolean start) {
+        if (start) startFindPhone();
+        else stopFindPhone();
+    }
+
+    @Override
+    public void onFindPhone(int mode) {
+        if (mode == 0) startFindPhone();
+        else stopFindPhone();
     }
 
     @Override
