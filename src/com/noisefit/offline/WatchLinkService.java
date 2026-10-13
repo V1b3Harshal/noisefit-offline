@@ -346,6 +346,21 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         log("[*] Album art codec -> " + (png ? "PNG" : "JPEG"));
     }
 
+    /** Ask the watch which dials it holds (id 80). */
+    public void fetchWatchFaceList() {
+        ble.fetchWatchFaceList();
+    }
+
+    /** Activate a dial the watch already holds (id 81). */
+    public void setWatchFace(String id) {
+        ble.setWatchFace(id);
+    }
+
+    /** Delete a dial the watch holds (id 82). */
+    public void removeWatchFace(String id) {
+        ble.removeWatchFace(id);
+    }
+
     /** Stage-0 OTA recon: ask whether the watch would accept an update of this SEType. */
     public void probeOta(int type) {
         ble.probeOta(type);

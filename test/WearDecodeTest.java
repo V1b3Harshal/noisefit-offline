@@ -60,6 +60,21 @@ public class WearDecodeTest {
                         2, "T", "A", "P", 7, 15, 1, 2, new byte[0]))
                         .equals(NoiseProtocol.toHexString(noArt)));
 
+        // Watch faces: SET_WATCH_FACE(81) / REMOVE_WATCH_FACE(82) carry only
+        // SEWear.watch_face(7).id(2). Verified live: id 81 against the dial this watch already
+        // had current returned SESettingResult.USED_NOW, and against another dial returned SUCCESS.
+        assertEquals("set watch face (id 81)",
+                "08513A1612143939393931333030323331303033303030303030",
+                NoiseProtocol.toHexString(NoiseProtocol.makeWatchFaceId(
+                        NoiseProtocol.ID_SET_WATCH_FACE, "99991300231003000000")));
+        assertEquals("remove watch face (id 82) differs only in the id",
+                "08523A1612143939393931333030323331303033303030303030",
+                NoiseProtocol.toHexString(NoiseProtocol.makeWatchFaceId(
+                        NoiseProtocol.ID_REMOVE_WATCH_FACE, "99991300231003000000")));
+        assertEquals("empty id still encodes", "08513A021200",
+                NoiseProtocol.toHexString(NoiseProtocol.makeWatchFaceId(
+                        NoiseProtocol.ID_SET_WATCH_FACE, "")));
+
         // Bind check must carry the QR key and device_verify=false.
         String bindCheck = NoiseProtocol.toHexString(NoiseProtocol.makeRawSEWearBind("123456"));
         assertTrue("bind check is id 17", bindCheck.startsWith("0811"));

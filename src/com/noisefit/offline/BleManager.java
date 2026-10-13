@@ -668,6 +668,40 @@ public class BleManager {
                         + " state=" + varintField(bp, 2) + " sn=" + varintField(bp, 1));
                 break;
             }
+            case 80:
+            case 81:
+            case 82:
+            case 85: {
+                byte[] wf = Wear.rawField(payload, 7);          // SEWear.watch_face
+                byte[] list = wf == null ? null : Wear.rawField(wf, 1);
+                if (list != null) {
+                    int n = 0;
+                    PbReader r = new PbReader(list);
+                    while (r.hasMore()) {
+                        PbReader.Field f = r.nextField();
+                        if (f == null) break;
+                        if (f.number != 1 || f.rawBytes == null) continue;
+                        n++;
+                        String fid = strField(f.rawBytes, 1);
+                        int cur = varintField(f.rawBytes, 2);
+                        logi("      dial " + n + ": id=" + fid
+                                + (cur == 1 ? "  <- current" : ""));
+                    }
+                    logi("[*] Watch-face list: " + n + " dial(s)");
+                } else if (wf != null) {
+                    String fid = strField(wf, 2);
+                    byte[] ir = Wear.rawField(wf, 6);           // install_result
+                    int code = ir == null ? -1 : varintField(ir, 2);
+                    int setting = varintField(wf, 3);            // SESettingResult
+                    logi("[*] Watch-face reply id=" + id + " faceId=" + fid
+                            + (setting >= 0 ? " setting=" + settingResultName(setting) : "")
+                            + (code >= 0 ? " install=" + installCodeName(code) : "")
+                            + " err=" + Wear.errorCode(payload));
+                } else {
+                    logi("[*] Watch-face reply id=" + id + " err=" + Wear.errorCode(payload));
+                }
+                break;
+            }
             case 130:
                 logi("[*] Watch requests weather (id:130) -> pushing forecast (id:129)");
                 mainHandler.postDelayed(this::sendWeather, 400);
@@ -1020,6 +1054,28 @@ public class BleManager {
         }
     }
 
+    // ---------------- watch faces ----------------
+
+    /** Ask the watch which dials it holds: SEWear{id:80}. */
+    public void fetchWatchFaceList() {
+        logi("[*] Request watch-face list -> id:80");
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, NoiseProtocol.ID_GET_WATCH_FACE_LIST);
+        sendApricotPacket(wear.toByteArray());
+    }
+
+    /** Activate one of the dials the watch already holds: SEWear{id:81}. */
+    public void setWatchFace(String id) {
+        logi("[*] Set watch face -> id:81 id=" + id);
+        sendApricotPacket(NoiseProtocol.makeWatchFaceId(NoiseProtocol.ID_SET_WATCH_FACE, id));
+    }
+
+    /** Delete a dial the watch holds: SEWear{id:82}. */
+    public void removeWatchFace(String id) {
+        logi("[*] Remove watch face -> id:82 id=" + id);
+        sendApricotPacket(NoiseProtocol.makeWatchFaceId(NoiseProtocol.ID_REMOVE_WATCH_FACE, id));
+    }
+
     // ---------------- health archive (SEFitness) ----------------
 
     private List<Fitness.TypeId> healthQueue;
@@ -1151,6 +1207,26 @@ public class BleManager {
             case 5: return "DOWNGRADE";
             case 6: return "LOW_STORAGE_TO_ASK_DELETE";
             default: return "unknown";
+        }
+    }
+
+    /** SESettingResult: why a SET_WATCH_FACE was or was not applied. */
+    private static String settingResultName(int v) {
+        switch (v) {
+            case 0: return "SUCCESS";
+            case 1: return "FAIL";
+            case 2: return "USED_NOW";      // that dial is already the active one
+            default: return "code:" + v;
+        }
+    }
+
+    /** SEInstallResult.SECode. */
+    private static String installCodeName(int c) {
+        switch (c) {
+            case 0: return "VERIFY_FAILED";
+            case 1: return "INSTALL_FAILED";
+            case 2: return "INSTALL_SUCCESS";
+            default: return "code:" + c;
         }
     }
 

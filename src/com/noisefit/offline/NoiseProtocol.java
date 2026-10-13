@@ -205,6 +205,26 @@ public class NoiseProtocol {
         return wear.toByteArray();
     }
 
+    // ---------------------------------------------------------------- watch faces
+
+    public static final int ID_GET_WATCH_FACE_LIST = 80;
+    public static final int ID_SET_WATCH_FACE = 81;
+    public static final int ID_REMOVE_WATCH_FACE = 82;
+
+    /**
+     * SET_WATCH_FACE (id 81) / REMOVE_WATCH_FACE (id 82): both carry only
+     * {@code SEWear.watch_face(7).id(2)}. Activating a dial is separate from installing one —
+     * this only switches between dials the watch already holds.
+     */
+    public static byte[] makeWatchFaceId(int messageId, String watchFaceId) {
+        PbWriter wf = new PbWriter();
+        wf.writeString(2, watchFaceId != null ? watchFaceId : "");
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, messageId);
+        wear.writeSubMessage(7, wf.toByteArray());                  // SEWear.watch_face
+        return wear.toByteArray();
+    }
+
     // ---------------------------------------------------------------- OTA / large file
 
     /** SELargeFile lives at SEWear field 11; see LargeFile.proto. */

@@ -173,6 +173,24 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // Watch faces (ids 80/81/82). Listing and switching are safe; installing is not wired.
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd faces
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd setface --es id <dialId>
+        if ("faces".equals(cmd)) {
+            onLink(WatchLinkService::fetchWatchFaceList);
+            return;
+        }
+        if ("setface".equals(cmd)) {
+            final String faceId = fallback(it.getStringExtra("id"), "");
+            onLink(s2 -> s2.setWatchFace(faceId));
+            return;
+        }
+        if ("rmface".equals(cmd)) {
+            final String faceId = fallback(it.getStringExtra("id"), "");
+            onLink(s2 -> s2.removeWatchFace(faceId));
+            return;
+        }
+
         // Stage-0 OTA recon. This is the PREPARE_OTA handshake only -- no transfer, no flash
         // write. It answers whether the ROM/RES update split exists on this hardware:
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd otaprobe --es type res
