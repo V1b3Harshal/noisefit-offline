@@ -13,6 +13,15 @@ public class WatchTextTest {
         // the real Meesho notification that showed tofu boxes on the watch
         assertEquals("emoji mid-string dropped", "Next Stop: BLOCKBUSTER SALE",
                 WatchText.sanitizeText("\uD83D\uDCE2Next Stop: \uD83D\uDED1BLOCKBUSTER SALE"));
+        // The exact case reported on hardware: U+1F525 rendered as "??" because the watch draws
+        // one "?" per surrogate half. Both halves must go.
+        assertEquals("fire emoji -> no ??", "SaleNow",
+                WatchText.sanitizeText("Sale\uD83D\uDD25Now"));
+        assertEquals("water emoji -> no ??", "water now",
+                WatchText.sanitizeText("water \uD83D\uDCA7 now"));
+        assertTrue("no ? introduced by sanitising",
+                !WatchText.sanitizeText("Sale\uD83D\uDD25Now").contains("?"));
+
         assertEquals("no dangling surrogate halves",
                 WatchText.sanitizeText("a\uD83Db"), "ab");
 
@@ -47,6 +56,13 @@ public class WatchTextTest {
             System.out.println(failures + " of " + checks + " CHECKS FAILED");
             System.exit(1);
         }
+    }
+
+    private static void assertTrue(String what, boolean cond) {
+        checks++;
+        if (cond) return;
+        failures++;
+        System.out.println("FAIL: " + what);
     }
 
     private static void assertEquals(String what, Object expected, Object actual) {
