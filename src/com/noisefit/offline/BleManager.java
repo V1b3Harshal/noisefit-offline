@@ -768,7 +768,6 @@ public class BleManager {
         return NoiseProtocol.toHexString(p);
     }
 
-    /** decode SEDevice info: firmware / device number / mac / serial as length-prefixed ASCII. */
     /**
      * SEWear{id:32} device info — a proper parse of {@code SEWear.device(4).device_info(1)}
      * (Device.proto), replacing the old ASCII-scrape which mangled short strings.

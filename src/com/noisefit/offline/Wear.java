@@ -171,7 +171,7 @@ public final class Wear {
                     sb.append(bindCheck(f.rawBytes));
                     break;
                 case 3: // bind_result
-                    sb.append("bind_result=").append(bindResultName((int) varintAt(f.rawBytes, 1)))
+                    sb.append("bind_result=").append(bindResultName(varintAt(f.rawBytes, 1)))
                       .append(userId(f.rawBytes));
                     break;
                 case 7: // verify_result

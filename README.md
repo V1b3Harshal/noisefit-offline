@@ -100,9 +100,35 @@ adb shell am start -n com.noisefit.offline/.MainActivity --es cmd music
 adb shell am start -n com.noisefit.offline/.MainActivity --es cmd health
 adb shell am start -n com.noisefit.offline/.MainActivity --es cmd info
 adb shell am start -n com.noisefit.offline/.MainActivity --es cmd find
+adb shell am start -n com.noisefit.offline/.MainActivity --es cmd faces      # list dials + which is current
+adb shell am start -n com.noisefit.offline/.MainActivity --es cmd setface --es id <dialId>
 # bench-test a reaction without the watch: feeds a captured payload through the real inbound path
 adb shell am start -n com.noisefit.offline/.MainActivity --es cmd inject --es hex 08C10172021002
+#   find-my-phone (id 160): ... --es cmd inject --es hex 08A00162020800   (FIND_START)
+#                           ... --es cmd inject --es hex 08A00162020801   (FIND_STOP)
+#   app icon probe (id 179): ... --es cmd notif --es app whats_app
+#   album art toggle:        ... --es cmd art --es state off
+#   OTA recon (handshake only, writes nothing):
+#       ... --es cmd otaprobe --es type res|rom|all|bp
 ```
+
+### What the watch can and cannot do
+
+Established on hardware, because several of these are firmware limits rather than app bugs.
+See `docs/FIRMWARE_NOTES.md`, `docs/WATCHFACES.md`, `docs/FITNESS_DATASETS.md`.
+
+| capability | status |
+|---|---|
+| Health archive (daily, sleep, HR, SpO2, stress, standing, activity) | **works** — 10-14 datasets per sync |
+| Notifications to the watch | **works** |
+| Music control both ways, real volume, play/pause state | **works** |
+| Find-my-phone (rings the phone) | **works** |
+| Watch-face list / switch | **works** |
+| Voice into any LLM (Gemini etc.) | **works natively** — the watch is a Bluetooth HFP headset, so Android routes `VOICE_COMMUNICATION` to it. Nothing to build; do not call `startBluetoothSco()` or it may steal that route. |
+| Per-app notification icons | **impossible** — `SEAppNotification` has no image field, and this firmware has one generic icon with a hardcoded heading |
+| Album art on the music panel | **unimplemented in firmware** — `icon_img` is accepted but never drawn (the vendor app never sets it either); defaulted off since it costs ~9 chunks per track change |
+| Custom firmware | **not practical** — OTA images are RSA-2048 verified via the FCES header |
+| Custom watch-face *install* | **handshake READY but blocked** — the container/transport are known, but the vendor app never builds a dial payload for APRICOT and the format is unreachable |
 
 ## 6. Using the app
 

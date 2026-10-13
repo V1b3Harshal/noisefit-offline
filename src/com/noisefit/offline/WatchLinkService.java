@@ -58,7 +58,6 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private static final int NOTIF_ID = 42;
     private static final int LOG_RING_MAX = 300;
     private static final long MUSIC_PUSH_MIN_INTERVAL_MS = 3000;
-    /** Album art is pushed as a square PNG this big; see {@link #albumArt}. */
     /**
      * {@code AudioManager.VOLUME_CHANGED_ACTION}. Spelled out because the constant is a hidden
      * API and javac cannot resolve it; the string is stable and is what the system broadcasts.
@@ -67,6 +66,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     /** SEPlayerInfo.SEState.NO_MUSIC_PLAYING -- sent when nothing is playing. */
     private static final int STATE_NO_MUSIC_PLAYING = 5;
+    /** Album art is pushed as a square image this big; see {@link #albumArt}. */
     private static final int ART_SIZE = 48;
     /** Refuse to send art larger than this — airtime cost grows ~1 chunk per 245B per 100ms. */
     private static final int MAX_ART_BYTES = 4096;
