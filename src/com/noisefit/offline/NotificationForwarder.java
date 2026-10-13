@@ -1,6 +1,7 @@
 package com.noisefit.offline;
 
 import android.app.Notification;
+import android.content.Context;
 import android.os.Bundle;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
@@ -60,10 +61,6 @@ public class NotificationForwarder extends NotificationListenerService {
             if (sbn == null || sbn.getNotification() == null) return;
             String pkg = sbn.getPackageName();
             if (pkg == null) return;
-            // Ignore our own and core system noise
-            if (pkg.equals(getPackageName())) return;
-            if (pkg.equals("android")) return;
-            if (pkg.equals("com.android.systemui")) return;
 
             Notification n = sbn.getNotification();
             Bundle ex = n.extras;
@@ -75,10 +72,6 @@ public class NotificationForwarder extends NotificationListenerService {
                 return;
             }
 
-            // Progress/ongoing service notifications and group summaries are pure noise on a watch.
-            if ((n.flags & Notification.FLAG_ONGOING_EVENT) != 0) return;
-            if ((n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
-
             String title = text(ex, Notification.EXTRA_TITLE, Notification.EXTRA_TITLE_BIG);
             String text = text(ex, Notification.EXTRA_BIG_TEXT, Notification.EXTRA_TEXT);
             if (text.isEmpty()) {
@@ -88,6 +81,19 @@ public class NotificationForwarder extends NotificationListenerService {
                 text = text(ex, Notification.EXTRA_SUB_TEXT);
             }
             if (title.isEmpty() && text.isEmpty()) return;
+
+            // Configurable noise filter. Android labels most marketing as CATEGORY_PROMO and apps
+            // often give promos their own channel, so this drops the bulk without a hand-maintained
+            // per-app list. Rules and overrides live in NotificationFilter.
+            NotificationFilter.Decision verdict = NotificationFilter.decide(
+                    pkg, n.category, n.priority, n.getChannelId(), title, text,
+                    (n.flags & Notification.FLAG_ONGOING_EVENT) != 0,
+                    (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0,
+                    getPackageName(), filterConfig());
+            if (!verdict.allowed()) {
+                WatchLinkService.log("[NotifyFwd] dropped " + pkg + " — " + verdict.reason);
+                return;
+            }
 
             // Log the OS-supplied metadata so notification filtering can be designed from real
             // traffic rather than guessed rules. Android already classifies most notifications:
@@ -149,6 +155,81 @@ public class NotificationForwarder extends NotificationListenerService {
     }
 
     /** Bundle key names as a plain list; Bundle.keySet() has no useful toString. */
+    private static final String FILTER_PREFS = "notif_filter";
+    // volatile + invalidated on every change: caching this without invalidation meant a newly set
+    // blocklist was never picked up until the process restarted.
+    private static volatile NotificationFilter.Config filterCfg;
+
+    /** Filter rules, loaded once and cached. */
+    private NotificationFilter.Config filterConfig() {
+        if (filterCfg != null) return filterCfg;
+        NotificationFilter.Config c = NotificationFilter.defaultConfig();
+        try {
+            android.content.SharedPreferences p =
+                    getSharedPreferences(FILTER_PREFS, MODE_PRIVATE);
+            c.allowPromotions = p.getBoolean("allowPromotions", c.allowPromotions);
+            c.allowSocial = p.getBoolean("allowSocial", c.allowSocial);
+            c.allowOngoing = p.getBoolean("allowOngoing", c.allowOngoing);
+            c.allowGroupSummary = p.getBoolean("allowGroupSummary", c.allowGroupSummary);
+            c.allowLowPriority = p.getBoolean("allowLowPriority", c.allowLowPriority);
+            for (String s : p.getStringSet("blockedPackages", new java.util.HashSet<>())) {
+                c.blockedPackages.add(s);
+            }
+            for (String s : p.getStringSet("allowedPackages", new java.util.HashSet<>())) {
+                c.allowedPackages.add(s);
+            }
+            for (String s : p.getStringSet("blockedKeywords", new java.util.HashSet<>())) {
+                c.blockedKeywords.add(s);
+            }
+        } catch (Exception e) {
+            Log.i(TAG, "[NotifyFwd] filter config load failed: " + e);
+        }
+        filterCfg = c;
+        return c;
+    }
+
+    /** Apply a filter command like "promo:on" or "block:com.meesho". */
+    public static String applyFilterCommand(Context ctx, String spec) {
+        NotificationFilter.Config c = NotificationFilter.defaultConfig();
+        android.content.SharedPreferences p = ctx.getSharedPreferences(FILTER_PREFS, Context.MODE_PRIVATE);
+        c.allowPromotions = p.getBoolean("allowPromotions", c.allowPromotions);
+        c.allowSocial = p.getBoolean("allowSocial", c.allowSocial);
+        c.allowOngoing = p.getBoolean("allowOngoing", c.allowOngoing);
+        c.allowGroupSummary = p.getBoolean("allowGroupSummary", c.allowGroupSummary);
+        c.allowLowPriority = p.getBoolean("allowLowPriority", c.allowLowPriority);
+        c.blockedPackages.addAll(p.getStringSet("blockedPackages", new java.util.HashSet<>()));
+        c.allowedPackages.addAll(p.getStringSet("allowedPackages", new java.util.HashSet<>()));
+
+        String result = NotificationFilter.apply(c, spec);
+        if (result == null) return null;
+
+        p.edit()
+                .putBoolean("allowPromotions", c.allowPromotions)
+                .putBoolean("allowSocial", c.allowSocial)
+                .putBoolean("allowOngoing", c.allowOngoing)
+                .putBoolean("allowGroupSummary", c.allowGroupSummary)
+                .putBoolean("allowLowPriority", c.allowLowPriority)
+                .putStringSet("blockedPackages", new java.util.HashSet<>(c.blockedPackages))
+                .putStringSet("allowedPackages", new java.util.HashSet<>(c.allowedPackages))
+                .apply();
+        filterCfg = null;                 // drop the cache so the new rules take effect at once
+        return result;
+    }
+
+    /** Current filter settings as text. */
+    public static String describeFilter(Context ctx) {
+        android.content.SharedPreferences p = ctx.getSharedPreferences(FILTER_PREFS, Context.MODE_PRIVATE);
+        NotificationFilter.Config c = NotificationFilter.defaultConfig();
+        c.allowPromotions = p.getBoolean("allowPromotions", c.allowPromotions);
+        c.allowSocial = p.getBoolean("allowSocial", c.allowSocial);
+        c.allowOngoing = p.getBoolean("allowOngoing", c.allowOngoing);
+        c.allowGroupSummary = p.getBoolean("allowGroupSummary", c.allowGroupSummary);
+        c.allowLowPriority = p.getBoolean("allowLowPriority", c.allowLowPriority);
+        c.blockedPackages.addAll(p.getStringSet("blockedPackages", new java.util.HashSet<>()));
+        c.allowedPackages.addAll(p.getStringSet("allowedPackages", new java.util.HashSet<>()));
+        return NotificationFilter.describe(c);
+    }
+
     private static String keyList(Notification n) {
         try {
             if (n.extras == null) return "none";

@@ -173,6 +173,22 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // Notification filter (app-side only)
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd filter
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd filter --es set block:com.meesho
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd filter --es set promo:on
+        if ("filter".equals(cmd)) {
+            String set = it.getStringExtra("set");
+            if (set != null) {
+                String r = NotificationForwarder.applyFilterCommand(this, set);
+                log(r == null ? "[!] unknown filter command: " + set : "[*] Filter -> " + r);
+                log("[*] Filter now: " + NotificationForwarder.describeFilter(this));
+            } else {
+                log("[*] Filter: " + NotificationForwarder.describeFilter(this));
+            }
+            return;
+        }
+
         // Quick replies (ids 181/182/183)
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd qr          (list)
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd qr --es set 1 (push defaults)
