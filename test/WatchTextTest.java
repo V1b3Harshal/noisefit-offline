@@ -8,22 +8,24 @@ public class WatchTextTest {
 
     public static void main(String[] args) {
         // emoji are astral-plane (surrogate pairs) and must be removed entirely, not half-kept
-        assertEquals("astral emoji dropped", "Time for some water",
+        assertEquals("trailing emoji leaves no residue", "Time for some water",
                 WatchText.sanitizeText("Time for some water \uD83D\uDCA7"));
         // the real Meesho notification that showed tofu boxes on the watch
         assertEquals("emoji mid-string dropped", "Next Stop: BLOCKBUSTER SALE",
                 WatchText.sanitizeText("\uD83D\uDCE2Next Stop: \uD83D\uDED1BLOCKBUSTER SALE"));
         // The exact case reported on hardware: U+1F525 rendered as "??" because the watch draws
         // one "?" per surrogate half. Both halves must go.
-        assertEquals("fire emoji -> no ??", "SaleNow",
+        assertEquals("fire emoji -> separator, not deletion", "Sale Now",
                 WatchText.sanitizeText("Sale\uD83D\uDD25Now"));
+        assertEquals("emoji between words keeps them apart", "Ravi are you free",
+                WatchText.sanitizeText("Ravi\uD83D\uDD25are you free"));
         assertEquals("water emoji -> no ??", "water now",
                 WatchText.sanitizeText("water \uD83D\uDCA7 now"));
         assertTrue("no ? introduced by sanitising",
                 !WatchText.sanitizeText("Sale\uD83D\uDD25Now").contains("?"));
 
-        assertEquals("no dangling surrogate halves",
-                WatchText.sanitizeText("a\uD83Db"), "ab");
+        assertEquals("lone high surrogate -> separator",
+                WatchText.sanitizeText("a\uD83Db"), "a b");
 
         // Latin-1 and ASCII survive
         assertEquals("ascii kept", "Steps: 150", WatchText.sanitizeText("Steps: 150"));
@@ -45,8 +47,15 @@ public class WatchTextTest {
         assertEquals("text truncated to 200", 200, WatchText.sanitizeText(longTitle.toString()
                 + longTitle + longTitle).length());
 
-        // newline survives (the watch uses it)
-        assertEquals("newline kept", "a\nb", WatchText.sanitizeText("a\nb"));
+        // Line breaks must become spaces. The watch does not render them and inserts nothing,
+        // so passing one through glued words together on hardware ("Ravi\nare" -> "Raviare").
+        assertEquals("newline becomes a space", "Ravi are you free",
+                WatchText.sanitizeText("Ravi\nare you free"));
+        assertEquals("crlf becomes one space", "a b", WatchText.sanitizeText("a\r\nb"));
+        assertEquals("tab becomes a space", "a b", WatchText.sanitizeText("a\tb"));
+        assertEquals("blank line collapses", "a b", WatchText.sanitizeText("a\n\nb"));
+        assertTrue("no newline survives",
+                WatchText.sanitizeText("a\nb").indexOf('\n') < 0);
         assertEquals("null -> empty", "", WatchText.sanitizeText(null));
 
         System.out.println();

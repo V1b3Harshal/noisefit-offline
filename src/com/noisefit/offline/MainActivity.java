@@ -173,6 +173,15 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // End-to-end check that our sanitiser mangles nothing: pushes a body containing emoji and
+        // line breaks through the same path real notifications use.
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd mltest
+        if ("mltest".equals(cmd)) {
+            onLink(s2 -> s2.sendSystemNotification(
+                    "WhatsApp\nRavi\uD83D\uDD25are you free\nfor a call"));
+            return;
+        }
+
         // Reminders: rules evaluated on a timer and delivered over the notification path.
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd reminders
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd remind --es id water --es state off

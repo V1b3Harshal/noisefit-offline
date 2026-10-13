@@ -10,6 +10,9 @@ package com.noisefit.offline;
  * <p>So we keep what the font can draw and drop the rest, rather than sending characters we know
  * will appear as tofu. Dropping them also frees room against the watch's length limits
  * (title 50, text 200).
+ *
+ * <p>Line breaks are converted to spaces rather than dropped, because the watch ignores them
+ * without inserting anything — passing one through glued adjacent words together on hardware.
  */
 public final class WatchText {
 
@@ -22,9 +25,15 @@ public final class WatchText {
     private static final int MAX_TITLE = 50;
     private static final int MAX_TEXT = 200;
 
-    /** True if the watch font can draw this character. */
+    /**
+     * True if the watch font can draw this character.
+     *
+     * <p>Note that {@code \n} is deliberately NOT supported: the watch does not render a line
+     * break and does not substitute anything for it, so passing one through jams the neighbouring
+     * words together ("Ravi\nare you free" arrived as "Raviare you free" on hardware). {@link
+     * #sanitize} converts line breaks to a space instead.
+     */
     public static boolean isSupported(char c) {
-        if (c == '\n') return true;
         if (c >= 0x20 && c <= 0x7E) return true;        // ASCII printable
         if (c >= 0xA0 && c <= 0xFF) return true;        // Latin-1 supplement
         return ALLOWED_EXTRA.indexOf(c) >= 0;
@@ -41,13 +50,26 @@ public final class WatchText {
         StringBuilder sb = new StringBuilder(in.length());
         for (int i = 0; i < in.length(); i++) {
             char c = in.charAt(i);
-            // surrogate pair = an astral-plane character (most emoji live here) -> drop both halves
+            // Surrogate pair = an astral-plane character (most emoji live here). Drop BOTH halves
+            // and substitute a space: the watch would otherwise print one "?" per half, and simply
+            // deleting them glues the neighbouring words together ("Ravi🔥are" -> "Raviare", seen
+            // on hardware). A space is what an emoji usually stands in for anyway.
             if (Character.isHighSurrogate(c)) {
                 if (i + 1 < in.length() && Character.isLowSurrogate(in.charAt(i + 1))) i++;
+                sb.append(' ');
                 continue;
             }
-            if (Character.isLowSurrogate(c)) continue;
+            if (Character.isLowSurrogate(c)) {
+                sb.append(' ');
+                continue;
+            }
+            // line breaks become a space: the watch drops them silently, which would glue words
+            if (c == '\n' || c == '\r' || c == '\t' || c == 0x0B || c == 0x0C) {
+                sb.append(' ');
+                continue;
+            }
             if (isSupported(c)) sb.append(c);
+            else sb.append(' ');          // unsupported -> separator, never a dropped character
         }
         String s = collapseSpaces(sb.toString());
         if (s.length() > max) s = s.substring(0, max).trim();
