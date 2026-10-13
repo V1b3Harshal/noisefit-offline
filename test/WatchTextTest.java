@@ -31,9 +31,15 @@ public class WatchTextTest {
         assertEquals("ascii kept", "Steps: 150", WatchText.sanitizeText("Steps: 150"));
         assertEquals("latin-1 kept", "café", WatchText.sanitizeText("café"));
 
-        // the few extras the font handles survive
-        assertEquals("en dash kept", "a–b", WatchText.sanitizeText("a–b"));
-        assertEquals("bullet kept", "a•b", WatchText.sanitizeText("a•b"));
+        // Typographic punctuation is TRANSLITERATED, not trusted. The em dash rendered as a box
+        // on hardware, in our own "Time to move — no steps this hour".
+        assertEquals("em dash -> hyphen", "Time to move - no steps this hour",
+                WatchText.sanitizeText("Time to move — no steps this hour"));
+        assertEquals("en dash -> hyphen", "a-b", WatchText.sanitizeText("a–b"));
+        assertEquals("bullet -> hyphen", "a-b", WatchText.sanitizeText("a•b"));
+        assertEquals("curly quotes -> straight", "\"hi\"", WatchText.sanitizeText("\u201Chi\u201D"));
+        assertEquals("ellipsis -> three dots", "wait...", WatchText.sanitizeText("wait…"));
+        assertEquals("arrow -> ascii", "next->here", WatchText.sanitizeText("next→here"));
 
         // whitespace left behind by stripping is collapsed
         assertEquals("space collapsed", "water now",

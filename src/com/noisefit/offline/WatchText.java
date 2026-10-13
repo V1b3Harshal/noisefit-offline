@@ -19,8 +19,30 @@ public final class WatchText {
     private WatchText() {
     }
 
-    /** Characters outside Latin-1 that the watch font renders correctly, kept deliberately few. */
-    private static final String ALLOWED_EXTRA = "–—‘’“”•…°±×÷→←↑↓✓✗°®©™€£¥¢§¶†‡";
+    /**
+     * Map typographic punctuation onto ASCII rather than trusting it.
+     *
+     * <p>An earlier version whitelisted these as "the font supports them" without testing — the em
+     * dash then rendered as a box on hardware (it was in our own "Time to move — no steps this
+     * hour"). Transliterating means nothing can become a box, whatever the font turns out to do.
+     */
+    private static String transliterate(char c) {
+        switch (c) {
+            case '\u2013': case '\u2014': case '\u2212': return "-";     // en/em dash, minus
+            case '\u2018': case '\u2019': case '\u201B': return "'";     // curly singles
+            case '\u201C': case '\u201D': case '\u201F': return "\"";   // curly doubles
+            case '\u2026': return "...";                                  // ellipsis
+            case '\u2022': case '\u00B7': return "-";                    // bullet, middot
+            case '\u2192': return "->";                                   // right arrow
+            case '\u2190': return "<-";                                   // left arrow
+            case '\u00A0': return " ";                                    // nbsp
+            case '\u201E': return "\"";                                   // low quote
+            case '\u2023': return "-";
+            case '\u2039': case '\u203A': return "'";                    // single guillemets
+            case '\u00AB': case '\u00BB': return "\"";                   // guillemets
+            default: return null;
+        }
+    }
 
     private static final int MAX_TITLE = 50;
     private static final int MAX_TEXT = 200;
@@ -35,8 +57,8 @@ public final class WatchText {
      */
     public static boolean isSupported(char c) {
         if (c >= 0x20 && c <= 0x7E) return true;        // ASCII printable
-        if (c >= 0xA0 && c <= 0xFF) return true;        // Latin-1 supplement
-        return ALLOWED_EXTRA.indexOf(c) >= 0;
+        if (c >= 0xA0 && c <= 0xFF) return true;        // Latin-1 supplement (accented names)
+        return false;                                   // everything else is transliterated or spaced
     }
 
     /**
@@ -68,7 +90,9 @@ public final class WatchText {
                 sb.append(' ');
                 continue;
             }
-            if (isSupported(c)) sb.append(c);
+            String mapped = transliterate(c);
+            if (mapped != null) sb.append(mapped);
+            else if (isSupported(c)) sb.append(c);
             else sb.append(' ');          // unsupported -> separator, never a dropped character
         }
         String s = collapseSpaces(sb.toString());
