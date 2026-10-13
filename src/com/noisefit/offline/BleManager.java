@@ -1128,6 +1128,20 @@ public class BleManager {
                     snapshot.sleepScore = sl.score;
                     break;
                 }
+                case Fitness.FIT_RRI: {
+                    // SESleepRRIData.data is 2 bytes/sample big-endian. Its sibling FIT_HRV uses
+                    // 1 byte/sample -- different decoder, handled separately below.
+                    int[] rr = Hrv.parseRri(data);
+                    Hrv.Result res = Hrv.compute(rr);
+                    snapshot.hrvBeats = res.beats;
+                    snapshot.hrvNote = res.sampleRangeNote;
+                    if (res.usable()) {
+                        snapshot.hrvRmssd = res.rmssd;
+                        snapshot.hrvSdnn = res.sdnn;
+                    }
+                    logi("[*] " + res);
+                    break;
+                }
                 case Fitness.FIT_EFFECTIVE_STANDING:
                     snapshot.standingTotal = Fitness.parseStanding(data).sum();
                     break;

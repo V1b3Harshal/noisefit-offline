@@ -28,6 +28,13 @@ public final class HealthSnapshot {
     public int lastSpo2 = -1;
     public int lastStress = -1;
 
+    /** Heart-rate variability from the R-R interval series, or -1 if not derivable. */
+    public double hrvRmssd = -1;
+    public double hrvSdnn = -1;
+    public int hrvBeats = 0;
+    /** What the raw R-R samples looked like, so the inferred unit can be judged. */
+    public String hrvNote = null;
+
     /** Watch battery percent, or -1. */
     public int batteryPct = -1;
 

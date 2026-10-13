@@ -23,7 +23,7 @@ import java.util.List;
 public class HealthStore extends SQLiteOpenHelper {
 
     private static final String DB = "health_history.db";
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static final String TABLE = "daily";
     /** Keep a year; beyond that the trends are noise and the file should not grow forever. */
     private static final int RETENTION_DAYS = 365;
@@ -32,7 +32,8 @@ public class HealthStore extends SQLiteOpenHelper {
     private static final String[] COLS = {
             "day", "steps", "distance", "calories",
             "sleep_min", "sleep_score", "sleep_deep", "sleep_light", "sleep_rem", "sleep_awake",
-            "standing", "spo2", "stress", "hr_max", "hr_min", "hr_avg", "battery", "updated_ms",
+            "standing", "spo2", "stress", "hr_max", "hr_min", "hr_avg", "battery",
+            "hrv_rmssd_x10", "hrv_sdnn_x10", "hrv_beats", "updated_ms",
     };
 
     public HealthStore(Context context) {
@@ -78,6 +79,10 @@ public class HealthStore extends SQLiteOpenHelper {
             putIfKnown(v, "spo2", s.lastSpo2);
             putIfKnown(v, "stress", s.lastStress);
             putIfKnown(v, "battery", s.batteryPct);
+            // stored x10 as integers: SQLite has no need for REAL here and it keeps the schema simple
+            if (s.hrvRmssd >= 0) v.put("hrv_rmssd_x10", (int) Math.round(s.hrvRmssd * 10));
+            if (s.hrvSdnn >= 0) v.put("hrv_sdnn_x10", (int) Math.round(s.hrvSdnn * 10));
+            if (s.hrvBeats > 0) v.put("hrv_beats", s.hrvBeats);
             v.put("updated_ms", System.currentTimeMillis());
 
             // Preserve whatever this snapshot does not carry: read the existing row first.
@@ -163,6 +168,9 @@ public class HealthStore extends SQLiteOpenHelper {
         d.hrMin = get(c, "hr_min");
         d.hrAvg = get(c, "hr_avg");
         d.battery = get(c, "battery");
+        d.hrvRmssdX10 = get(c, "hrv_rmssd_x10");
+        d.hrvSdnnX10 = get(c, "hrv_sdnn_x10");
+        d.hrvBeats = get(c, "hrv_beats");
         d.updatedMs = get(c, "updated_ms");
         return d;
     }

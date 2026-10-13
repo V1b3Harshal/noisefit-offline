@@ -33,6 +33,10 @@ public final class Trends {
         public int hrMin = -1;
         public int hrAvg = -1;
         public int battery = -1;
+        /** HRV stored x10 to avoid a REAL column; -1 when not derived. */
+        public int hrvRmssdX10 = -1;
+        public int hrvSdnnX10 = -1;
+        public int hrvBeats = -1;
         public long updatedMs = 0;
 
         @Override
