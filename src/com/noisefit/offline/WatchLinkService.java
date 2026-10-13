@@ -177,6 +177,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         instance = this;
         createChannel();
         ble = new BleManager(this, this);
+        replyTarget = null;
         registerReceiver(volumeReceiver, new IntentFilter(VOLUME_CHANGED_ACTION));
         initReminders();
         mainHandler.postDelayed(reminderTick, REMINDER_TICK_MS);
@@ -790,7 +791,12 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     @Override
     public void onConnectionStateChange(int state, String statusMessage) {
-        if (state == BleManager.STATE_READY) refreshNotification();
+        if (state == BleManager.STATE_READY) {
+            refreshNotification();
+            // The watch holds these globally; getting them in means tapping the reply icon shows
+            // real options instead of "set quick replies in the app".
+            ble.setQuickReplies(ReminderEngine.quickReplies());
+        }
         else if (state == BleManager.STATE_DISCONNECTED) {
             deviceLabel = null;
             refreshNotification();
@@ -877,7 +883,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
      * presentation the watch's own reminders use, and the one preferred on hardware.
      */
     private void pushReminder(String text) {
-        if (reminderViaSystemPath) {
+        // Reminders deliberately avoid the system path: that category is what offers the watch's
+        // quick-reply affordance, and a reply button on "time to move" has nothing to reply to.
+        if (reminderViaSystemPath && false) {
             sendSystemNotification(text);
         } else {
             sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), "Reminder", text);
@@ -897,6 +905,25 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     }
 
     /** true = id 178 (MESSAGE heading), false = id 179 (Messenger heading). */
+    /** Push the canned replies and report what the watch holds. */
+    public void pushQuickReplies() {
+        ble.setQuickReplies(ReminderEngine.quickReplies());
+    }
+
+    /** Feed a reply through the same path the watch uses, for testing without tapping it. */
+    public void simulateQuickReply(String text) {
+        onQuickReply("", text);
+    }
+
+    public void showQuickReplies() {
+        ble.fetchQuickReplies();
+    }
+
+    /** Route a notification: only conversational apps get the reply-capable path. */
+    public static boolean useSystemPathFor(String token) {
+        return notifyViaSystemPath && AppIcons.isMessaging(token);
+    }
+
     public void setReminderPath(boolean systemPath) {
         reminderViaSystemPath = systemPath;
         log("[*] Reminder path -> " + (systemPath ? "id 178 system (MESSAGE)" : "id 179 app"));
@@ -1026,6 +1053,54 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     public void triggerFindPhone(boolean start) {
         if (start) startFindPhone();
         else stopFindPhone();
+    }
+
+    /**
+     * A canned reply was tapped on the watch. We route it into the originating notification's
+     * reply action (RemoteInput) rather than sending an SMS ourselves -- that way it works for
+     * WhatsApp/Telegram and needs no SEND_SMS permission, because the messaging app does the
+     * sending.
+     */
+    @Override
+    public void onQuickReply(String phoneNumber, String text) {
+        if (replyTarget == null || text == null || text.isEmpty()) {
+            log("[!] Quick reply \"" + text + "\" but no notification is waiting for a reply");
+            return;
+        }
+        try {
+            android.content.Intent intent = new android.content.Intent();
+            android.os.Bundle results = new android.os.Bundle();
+            results.putCharSequence(replyTarget.resultKey, text);
+            android.app.RemoteInput.addResultsToIntent(
+                    new android.app.RemoteInput[]{replyTarget.input}, intent, results);
+            replyTarget.actionIntent.send(this, 0, intent);
+            log("[*] Quick reply sent to " + replyTarget.appLabel + ": \"" + text + "\"");
+        } catch (Exception e) {
+            log("[!] quick reply failed: " + e);
+        }
+    }
+
+    /** Where a quick reply should go: the notification that offered one. */
+    public static final class ReplyTarget {
+        public final android.app.RemoteInput input;
+        public final android.app.PendingIntent actionIntent;
+        public final String resultKey;
+        public final String appLabel;
+
+        public ReplyTarget(android.app.RemoteInput input, android.app.PendingIntent actionIntent,
+                           String resultKey, String appLabel) {
+            this.input = input;
+            this.actionIntent = actionIntent;
+            this.resultKey = resultKey;
+            this.appLabel = appLabel;
+        }
+    }
+
+    private static volatile ReplyTarget replyTarget = null;
+
+    /** Remember the most recent replyable notification, so a watch reply has somewhere to go. */
+    public static void setReplyTarget(ReplyTarget target) {
+        replyTarget = target;
     }
 
     @Override

@@ -30,6 +30,30 @@ public class NotificationForwarder extends NotificationListenerService {
         WatchLinkService.log("[NotifyFwd] notification listener CONNECTED");
     }
 
+    /**
+     * Remember how to reply to this notification, so a canned reply tapped on the watch can be
+     * injected into it. This is what lets a reply work for WhatsApp/Telegram without SEND_SMS --
+     * the messaging app performs the send, we only supply the text.
+     */
+    private void captureReplyTarget(StatusBarNotification sbn, Notification n, String label) {
+        try {
+            Notification.Action[] actions = n.actions;
+            if (actions == null) return;
+            for (Notification.Action a : actions) {
+                if (a == null) continue;
+                android.app.RemoteInput[] inputs = a.getRemoteInputs();
+                if (inputs == null || inputs.length == 0) continue;
+                String key = inputs[0].getResultKey();
+                if (key == null) continue;
+                WatchLinkService.setReplyTarget(new WatchLinkService.ReplyTarget(
+                        inputs[0], a.actionIntent, key, label));
+                return;
+            }
+        } catch (Exception e) {
+            Log.i(TAG, "[NotifyFwd] no reply target: " + e);
+        }
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         try {
@@ -82,7 +106,10 @@ public class NotificationForwarder extends NotificationListenerService {
             lastSignature = signature;
             lastSignatureMs = now;
 
-            if (WatchLinkService.useSystemNotificationPath()) {
+            // Only conversational apps get the reply-capable system path; reminders and one-way
+            // apps would just show a reply button with nothing to reply to.
+            if (WatchLinkService.useSystemPathFor(token)) {
+                captureReplyTarget(sbn, n, label);
                 // id 178 renders "contactsInfo: messageText" and gives us a real label field, so the
                 // app name goes there rather than being jammed into the title. The watch supplies
                 // its own fixed "MESSAGE" heading on this path.

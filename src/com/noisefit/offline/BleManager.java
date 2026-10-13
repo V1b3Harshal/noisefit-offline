@@ -104,6 +104,8 @@ public class BleManager {
         void onMusicStateRequest();
         /** Watch sent WEAR_SEND_FIND_PHONE (id 160); mode 0 = FIND_START, 1 = FIND_STOP. */
         void onFindPhone(int mode);
+        /** Watch sent SEND_QUICK_REPLY_MESSAGE (id 183) — a canned reply the user tapped. */
+        void onQuickReply(String phoneNumber, String text);
         void onLog(String logMessage);
     }
 
@@ -658,6 +660,33 @@ public class BleManager {
             case 123:
                 logi("[*] Fitness frame (" + Wear.name(id) + ", " + payload.length + "B)");
                 break;
+            case 181: {
+                byte[] nf = Wear.rawField(payload, 13);
+                byte[] list = nf == null ? null : Wear.rawField(nf, 5);
+                if (list == null) { logi("[*] Quick replies: (none set)"); break; }
+                int n = 0;
+                PbReader r = new PbReader(list);
+                while (r.hasMore()) {
+                    PbReader.Field f = r.nextField();
+                    if (f == null) break;
+                    if (f.number != 1 || f.rawBytes == null) continue;
+                    n++;
+                    logi("      reply " + n + ": \"" + strField(f.rawBytes, 1) + "\"");
+                }
+                logi("[*] Quick replies on watch: " + n);
+                break;
+            }
+            case 183: {
+                // SEND_QUICK_REPLY_MESSAGE: the user tapped a canned reply on the watch
+                byte[] nf = Wear.rawField(payload, 13);
+                byte[] msg = nf == null ? null : Wear.rawField(nf, 6);
+                String number = msg == null ? "" : strField(msg, 1);
+                String reply = msg == null ? "" : strField(msg, 2);
+                logi("[*] Watch quick reply: \"" + reply + "\" -> " + number);
+                final String num = number, txt = reply;
+                mainHandler.post(() -> listener.onQuickReply(num, txt));
+                break;
+            }
             case 144: {
                 byte[] lf = Wear.rawField(payload, 11);
                 // SELargeFile.prepare_ota_response is field **2** (field 1 is the request)
@@ -1219,6 +1248,20 @@ public class BleManager {
     public void fetchBattery() {
         logi("[*] Fetch battery -> id:33");
         sendApricotPacket(NoiseProtocol.makeFetchBattery());
+    }
+
+    /** Push the canned quick replies the watch offers on system-category notifications. */
+    public void setQuickReplies(java.util.List<String> replies) {
+        logi("[*] Set quick replies -> id:182 (" + replies.size() + ")");
+        sendApricotPacket(NoiseProtocol.makeQuickReplyList(replies));
+    }
+
+    /** Ask the watch what quick replies it currently holds: SEWear{id:181}. */
+    public void fetchQuickReplies() {
+        logi("[*] Request quick replies -> id:181");
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, NoiseProtocol.ID_GET_QUICK_REPLY_LIST);
+        sendApricotPacket(wear.toByteArray());
     }
 
     /**

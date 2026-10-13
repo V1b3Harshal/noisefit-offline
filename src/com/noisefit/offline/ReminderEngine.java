@@ -149,6 +149,17 @@ public final class ReminderEngine {
         return out;
     }
 
+    /** Canned replies pushed to the watch for messaging notifications. */
+    public static List<String> quickReplies() {
+        List<String> out = new ArrayList<>();
+        out.add("On my way");
+        out.add("Yes");
+        out.add("No");
+        out.add("Call you later");
+        out.add("Thanks");
+        return out;
+    }
+
     /** Firmware icon token to use for the reminder notification. */
     public static String appToken() {
         return APP_TOKEN;

@@ -207,6 +207,38 @@ public class NoiseProtocol {
         return wear.toByteArray();
     }
 
+    // ---------------------------------------------------------------- quick replies
+
+    public static final int ID_GET_QUICK_REPLY_LIST = 181;
+    public static final int ID_SET_QUICK_REPLY_LIST = 182;
+
+    /**
+     * SET_QUICK_REPLY_LIST (id 182) — the canned replies the watch offers when you tap the reply
+     * icon on a system-category notification.
+     *
+     * <p>Probed before setting: {@code GET_QUICK_REPLY_LIST} answered with an <b>empty</b> list
+     * ({@code 6A02 2A00}), which is why the watch said "set quick replies in the app". The list is
+     * global, not per-notification, so the reply affordance appears on anything sent via id 178.
+     *
+     * <p>{@code SENotification.quick_reply_list(5){ SEQuickReply.SEList{ repeated SEQuickReply{ text(1) }}}}.
+     */
+    public static byte[] makeQuickReplyList(java.util.List<String> replies) {
+        PbWriter list = new PbWriter();
+        if (replies != null) {
+            for (String r : replies) {
+                PbWriter item = new PbWriter();
+                item.writeString(1, WatchText.sanitize(r, 40));
+                list.writeSubMessage(1, item.toByteArray());      // SEQuickReply.SEList.list
+            }
+        }
+        PbWriter notif = new PbWriter();
+        notif.writeSubMessage(5, list.toByteArray());             // quick_reply_list
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_SET_QUICK_REPLY_LIST);
+        wear.writeSubMessage(13, notif.toByteArray());
+        return wear.toByteArray();
+    }
+
     // ---------------------------------------------------------------- system notifications
 
     /** SEType for SEND_SYSTEM_NOTIFICATION (id 178). */

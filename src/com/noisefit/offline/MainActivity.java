@@ -173,6 +173,22 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // Quick replies (ids 181/182/183)
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd qr          (list)
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd qr --es set 1 (push defaults)
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd qr --es sim "On my way"
+        if ("qr".equals(cmd)) {
+            final String sim = it.getStringExtra("sim");
+            if (sim != null) {
+                onLink(s2 -> s2.simulateQuickReply(sim));
+            } else if (it.getStringExtra("set") != null) {
+                onLink(WatchLinkService::pushQuickReplies);
+            } else {
+                onLink(WatchLinkService::showQuickReplies);
+            }
+            return;
+        }
+
         // End-to-end check that our sanitiser mangles nothing: pushes a body containing emoji and
         // line breaks through the same path real notifications use.
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd mltest

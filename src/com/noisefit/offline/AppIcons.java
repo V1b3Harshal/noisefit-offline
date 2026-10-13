@@ -91,6 +91,28 @@ public final class AppIcons {
             "noisefit", "sport_event", "google_play", "mail",
     };
 
+    /**
+     * Tokens that represent a *conversational* app — one you can reply to.
+     *
+     * <p>Used to decide whether a notification goes out on the system path, which is the only path
+     * that offers the watch's quick-reply affordance. Reminders and one-way apps (shops, news,
+     * banks) deliberately do not get it: a reply button with nothing to reply to is a dead end.
+     */
+    private static final String[] MESSAGING_TOKENS = {
+            "whats_app", "whatsapp_business", "telegram", "we_chat", "line", "fb_messenger",
+            "skype", "viber", "rakuten_viber_messenger", "kaokao", "qq", "ok", "sms",
+            "sina_weibo", "instagram", "discord",
+    };
+
+    /** True if this app is one you can hold a conversation in. */
+    public static boolean isMessaging(String token) {
+        if (token == null) return false;
+        for (String t : MESSAGING_TOKENS) {
+            if (t.equals(token)) return true;
+        }
+        return false;
+    }
+
     /** The token to put in {@code app_name} for this package. Never null. */
     public static String tokenFor(String packageName) {
         if (packageName != null) {
