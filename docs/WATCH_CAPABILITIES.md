@@ -72,6 +72,44 @@ is `NOT_SUPPORT`). The drink-water reminder on the watch is its own autonomous b
 notification path (id 179). Any text, any schedule, any rule, including rules driven by the
 health archive. We do not need the watch's reminder system at all.
 
+## The two notification paths (verified on hardware)
+
+The watch presents notifications through **two separate categories**, and we can choose which one
+we land in.
+
+| | id 179 `SEND_APP_NOTIFICATION` | id 178 `SEND_SYSTEM_NOTIFICATION` |
+|---|---|---|
+| heading | fixed **"Messenger"** | fixed **"Message"** + message icon |
+| body | title / text | `contacts_info + ":" + message_text` |
+| app identity | `app_name` is **ignored** for display | `contacts_info` is a **usable label field** |
+| payload | `SEAppNotification{app_name, page_name, title, text, ticker_text}` | `SESystemNotification{type, phone_number, contacts_info, message_text}` |
+| type field | — | `CALL=0 / MISS_CALL=1 / MESSAGE=2` |
+
+`phone_number` is **never displayed** (probed with a distinctive value).
+
+This is why the watch's own reminder (e.g. drink-water) appeared in a *different* menu from app
+notifications: it uses the system path.
+
+**Consequence:** neither heading is ours to change, but the system path's label field is, so we use
+it to name the source app — the one thing the watch cannot otherwise tell you, and what the
+(unavailable) per-app icon work was for. Notifications therefore render as
+`WhatsApp:Ravi are you free for a call`, and reminders as `Reminder:Time for some water`.
+
+Switchable: `--es cmd remind --es path app`.
+
+## Text the watch cannot render
+
+Probed on hardware, and now enforced in `WatchText` before anything is sent:
+
+| input | what the watch does | what we send instead |
+|---|---|---|
+| emoji (any astral-plane char) | draws **one `?` per UTF-16 code unit**, so a single emoji prints `??` (emoji are surrogate pairs) | a **space** |
+| `\n`, `\r`, `\t` | renders nothing at all, gluing the neighbour words together (`Ravi\nare` -> `Raviare`) | a **space** |
+| other unsupported chars | box / `?` | a **space** |
+
+Unsupported characters become a **separator, not a deletion** — deleting them glued adjacent words
+(`Ravi` + emoji + `are` -> `Raviare`), whereas a space is what an emoji usually stands in for.
+
 ## Consequences for a reminder/insight feature
 
 * Reminders: build on `pushNotification` (id 179), which is verified working end-to-end.
