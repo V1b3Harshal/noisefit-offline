@@ -173,6 +173,51 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // Reminders: rules evaluated on a timer and delivered over the notification path.
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd reminders
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd remind --es id water --es state off
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd remind --es id custom:Stand up --es state on
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd remind --es test water
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd remind --es sleep 22
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd remind --es sync off
+        if ("reminders".equals(cmd)) {
+            onLink(s2 -> {
+                boolean any = false;
+                for (ReminderEngine.Reminder r : s2.reminderRules()) {
+                    if (r.enabled) any = true;
+                    String q = r.message != null ? "  \"" + r.message + "\"" : "";
+                    log("      " + (r.enabled ? "ON " : "off") + "  " + r.id + q);
+                }
+                HealthSnapshot snap = s2.healthSnapshot();
+                log("[*] Health snapshot: " + snap);
+                log("[*] Reminders: " + (any ? "at least one enabled" : "all disabled")
+                        + ", quiet hours " + ReminderEngine.ACTIVE_START_HOUR + ":00-"
+                        + ReminderEngine.ACTIVE_END_HOUR + ":00");
+            });
+            return;
+        }
+        if ("remind".equals(cmd)) {
+            final String test = it.getStringExtra("test");
+            if (test != null) {
+                onLink(s2 -> s2.testReminder(test));
+                return;
+            }
+            final String sleep = it.getStringExtra("sleep");
+            if (sleep != null) {
+                onLink(s2 -> s2.setSleepTargetHour(Integer.parseInt(sleep)));
+                return;
+            }
+            final String sync = it.getStringExtra("sync");
+            if (sync != null) {
+                onLink(s2 -> s2.setAutoSync(!"off".equalsIgnoreCase(sync)));
+                return;
+            }
+            final String rid = fallback(it.getStringExtra("id"), "");
+            final boolean on = !"off".equalsIgnoreCase(it.getStringExtra("state"));
+            onLink(s2 -> s2.setReminderEnabled(rid, on));
+            return;
+        }
+
         // Watch faces (ids 80/81/82). Listing and switching are safe; installing is not wired.
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd faces
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd setface --es id <dialId>

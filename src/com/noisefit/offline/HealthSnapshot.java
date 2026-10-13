@@ -1,0 +1,57 @@
+package com.noisefit.offline;
+
+/**
+ * A snapshot of what the watch last told us. Filled by the health sync, read by the reminder
+ * engine.
+ *
+ * <p><b>Units are unproven</b> for most fields (the vendor SDK does no arithmetic on samples, so
+ * no scale is provable — see docs/FITNESS_DATASETS.md). Everything here is therefore used for
+ * <i>relative</i> decisions ("no steps this hour") rather than clinical thresholds.
+ */
+public final class HealthSnapshot {
+
+    /** Steps in the current hour bucket, or -1 if unknown. */
+    public int stepsThisHour = -1;
+    /** Whole-day totals from DAILY_DATA, or -1 if unknown. */
+    public int stepsToday = -1;
+    public int distanceToday = -1;
+    public int calorieToday = -1;
+
+    /** Last night's sleep, or -1 if unknown. */
+    public int sleepDurationMin = -1;
+    public int sleepScore = -1;
+
+    /** Effective-standing samples summed, or -1 if unknown. */
+    public int standingTotal = -1;
+
+    /** Most recent on-demand readings, or -1. */
+    public int lastSpo2 = -1;
+    public int lastStress = -1;
+
+    /** Watch battery percent, or -1. */
+    public int batteryPct = -1;
+
+    /** Which hour bucket index the steps figure came from (0-23), or -1. */
+    public int hourBucket = -1;
+
+    /** When this snapshot was last refreshed. */
+    public long updatedAtMs = 0;
+
+    /** True once any health sync has landed. */
+    public boolean isPopulated() {
+        return updatedAtMs > 0;
+    }
+
+    /** "7h 21m" or "" when unknown. */
+    public String sleepLabel() {
+        if (sleepDurationMin < 0) return "";
+        return (sleepDurationMin / 60) + "h " + (sleepDurationMin % 60) + "m";
+    }
+
+    @Override
+    public String toString() {
+        return "stepsToday=" + stepsToday + " stepsThisHour=" + stepsThisHour
+                + " sleep=" + sleepLabel() + " standing=" + standingTotal
+                + " spo2=" + lastSpo2 + " stress=" + lastStress + " battery=" + batteryPct;
+    }
+}

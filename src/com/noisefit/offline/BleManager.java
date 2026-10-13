@@ -634,6 +634,12 @@ public class BleManager {
                 break;
             case 33:
                 logi("[*] Battery status (id:33): " + decodeBattery(payload));
+                {
+                    int pct = varintField(Wear.rawField(payload, 4), 1);
+                    if (pct < 0) pct = varintField(Wear.rawField(payload, 4), 2);
+                    int batt = decodeBatteryPercent(payload);
+                    if (batt >= 0) snapshot.batteryPct = batt;
+                }
                 break;
             case 112: {
                 List<Fitness.TypeId> catalog = Fitness.parseCatalog(payload);
@@ -1053,6 +1059,66 @@ public class BleManager {
         }
     }
 
+    // ---------------- health snapshot (for reminders) ----------------
+
+    private final HealthSnapshot snapshot = new HealthSnapshot();
+
+    /** Latest health figures, updated by the sync; read by the reminder engine. */
+    public HealthSnapshot getHealthSnapshot() {
+        return snapshot;
+    }
+
+    /** Fold one arrived dataset into the snapshot. Values are relative, not clinical. */
+    private void updateSnapshot(byte[] payload) {
+        try {
+            byte[] fit = Wear.rawField(payload, Fitness.WEAR_FITNESS);
+            if (fit == null) return;
+            int field = Fitness.datasetField(fit);
+            byte[] data = Fitness.datasetBytes(fit);
+            if (data == null) return;
+
+            switch (field) {
+                case Fitness.FIT_DAILY_DATA: {
+                    Fitness.Daily d = Fitness.parseDaily(data);
+                    snapshot.stepsToday = d.sum(d.steps);
+                    snapshot.distanceToday = d.sum(d.distance);
+                    snapshot.calorieToday = d.sum(d.calorie);
+                    int hour = java.util.Calendar.getInstance()
+                            .get(java.util.Calendar.HOUR_OF_DAY);
+                    if (hour >= 0 && hour < d.steps.length) {
+                        snapshot.stepsThisHour = d.steps[hour];
+                        snapshot.hourBucket = hour;
+                    }
+                    break;
+                }
+                case Fitness.FIT_SLEEP_DATA: {
+                    Fitness.Sleep sl = Fitness.parseSleep(data);
+                    snapshot.sleepDurationMin = sl.duration;
+                    snapshot.sleepScore = sl.score;
+                    break;
+                }
+                case Fitness.FIT_EFFECTIVE_STANDING:
+                    snapshot.standingTotal = Fitness.parseStanding(data).sum();
+                    break;
+                case Fitness.FIT_OFFLINE_BLOOD_OXYGEN: {
+                    List<Fitness.Measure> m = Fitness.parseOfflineMeasures(data);
+                    if (!m.isEmpty()) snapshot.lastSpo2 = m.get(m.size() - 1).value;
+                    break;
+                }
+                case Fitness.FIT_OFFLINE_PRESSURE: {
+                    List<Fitness.Measure> m = Fitness.parseOfflineMeasures(data);
+                    if (!m.isEmpty()) snapshot.lastStress = m.get(m.size() - 1).value;
+                    break;
+                }
+                default:
+                    return;
+            }
+            snapshot.updatedAtMs = System.currentTimeMillis();
+        } catch (Exception e) {
+            // a snapshot is best-effort; never let it break the sync
+        }
+    }
+
     // ---------------- watch faces ----------------
 
     /** Ask the watch which dials it holds: SEWear{id:80}. */
@@ -1119,6 +1185,7 @@ public class BleManager {
      * {@code STATUS ch2 code=5}/{@code code=3} frames followed by a stalled sync).
      */
     private void onHealthDataset(byte[] payload) {
+        updateSnapshot(payload);
         if (!healthSyncing) return;
         final byte[] echo = Fitness.echoedTypeId(payload);
         healthIndex++;
@@ -1193,6 +1260,14 @@ public class BleManager {
                 + (iconImg == null ? "" : " (+art " + iconImg.length + "B)"));
         sendApricotPacket(NoiseProtocol.makeMusicPush(state, title, artist, player,
                 curVol, totVol, curProg, totProg, iconImg));
+    }
+
+    /** Battery percent from SEWear{id:33}.device_battery_status.capacity, or -1. */
+    private static int decodeBatteryPercent(byte[] payload) {
+        byte[] dev = Wear.rawField(payload, 4);                  // SEDevice
+        byte[] bs = dev == null ? null : Wear.rawField(dev, 2);  // device_battery_status
+        if (bs == null) bs = Wear.rawField(payload, 4);
+        return bs == null ? -1 : varintField(bs, 1);
     }
 
     /** SEPrepareStatus (Common.proto). */

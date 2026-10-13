@@ -18,11 +18,18 @@ javac -encoding UTF-8 -Xlint:-options \
     src/com/noisefit/offline/NoiseProtocol.java \
     src/com/noisefit/offline/Fitness.java \
     src/com/noisefit/offline/AppIcons.java \
+    src/com/noisefit/offline/HealthSnapshot.java \
+    src/com/noisefit/offline/ReminderEngine.java \
+    src/com/noisefit/offline/WatchText.java \
     test/WearDecodeTest.java \
     test/FitnessDecodeTest.java \
-    test/AppIconsTest.java
+    test/AppIconsTest.java \
+    test/ReminderEngineTest.java \
+    test/WatchTextTest.java
 
 echo "[*] Running tests..."
 java -cp "$OUT" com.noisefit.offline.WearDecodeTest
 java -cp "$OUT" com.noisefit.offline.FitnessDecodeTest
 java -cp "$OUT" com.noisefit.offline.AppIconsTest
+java -cp "$OUT" com.noisefit.offline.ReminderEngineTest
+java -cp "$OUT" com.noisefit.offline.WatchTextTest

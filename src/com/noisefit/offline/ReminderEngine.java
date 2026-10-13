@@ -1,0 +1,175 @@
+package com.noisefit.offline;
+
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Decides which reminders are due, and builds their text.
+ *
+ * <p>Deliberately pure: it takes a clock reading, a {@link HealthSnapshot} and a map of when each
+ * rule last fired, and returns what to send. No Android, no side effects — so the whole rule set
+ * is host-testable (see test/ReminderEngineTest.java).
+ *
+ * <p>Reminders are delivered over the app's own notification path (SEWear id 179), which is
+ * verified working end-to-end. The watch's built-in reminders are unusable — every reminder id
+ * returns NOT_SUPPORT — but they are also unnecessary, because this path accepts arbitrary text.
+ *
+ * <p>Rules use relative facts ("no steps recorded this hour"), not absolute clinical thresholds,
+ * because the units of the underlying values are unproven.
+ */
+public final class ReminderEngine {
+
+    /** Kind of reminder; drives which rule runs and what the default text is. */
+    public enum Kind { MOVE, WATER, STAND, SLEEP, CUSTOM }
+
+    /** One rule. Mutable so the UI/ADB can toggle it without rebuilding the list. */
+    public static final class Reminder {
+        public final String id;
+        public final Kind kind;
+        public boolean enabled;
+        /** Minimum gap between fires, minutes. Ignored by one-shot kinds (SLEEP). */
+        public int intervalMinutes;
+        /** Free text for CUSTOM; rules without one use a built-in template. */
+        public String message;
+
+        public Reminder(String id, Kind kind, boolean enabled, int intervalMinutes, String message) {
+            this.id = id;
+            this.kind = kind;
+            this.enabled = enabled;
+            this.intervalMinutes = intervalMinutes;
+            this.message = message;
+        }
+    }
+
+    /** A reminder chosen to fire now, with its final text. */
+    public static final class Due {
+        public final Reminder reminder;
+        public final String title;
+        public final String text;
+
+        Due(Reminder reminder, String title, String text) {
+            this.reminder = reminder;
+            this.title = title;
+            this.text = text;
+        }
+    }
+
+    private static final String APP_TOKEN = "noisefit";        // firmware icon token
+    private static final String APP_LABEL = "Reminder";
+
+    /** Waking hours, inclusive start, exclusive end. */
+    public static final int ACTIVE_START_HOUR = 8;
+    public static final int ACTIVE_END_HOUR = 22;
+
+    /**
+     * Minutes into the hour before MOVE will fire. Without this the rule trips at 14:01 simply
+     * because the bucket has no steps YET, which would be noise.
+     */
+    public static final int MOVE_SETTLE_MINUTES = 20;
+
+    /** Default rule set: the three that matter most in daily use. */
+    public static List<Reminder> defaultRules() {
+        List<Reminder> rules = new ArrayList<>();
+        rules.add(new Reminder("move", Kind.MOVE, true, 60, null));
+        rules.add(new Reminder("water", Kind.WATER, true, 120, null));
+        rules.add(new Reminder("stand", Kind.STAND, true, 120, null));
+        rules.add(new Reminder("sleep", Kind.SLEEP, true, 0, null));
+        return rules;
+    }
+
+    private ReminderEngine() {
+    }
+
+    /**
+     * Rules due to fire.
+     *
+     * @param lastFiredMs rule id -> when it last fired (missing = never)
+     * @param sleepTargetHour hour of day to send the wind-down reminder, or -1 to disable
+     */
+    public static List<Due> due(List<Reminder> rules, HealthSnapshot snap, long nowMs,
+                                Map<String, Long> lastFiredMs, int sleepTargetHour) {
+        List<Due> out = new ArrayList<>();
+        if (rules == null) return out;
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(nowMs);
+        int hour = cal.get(Calendar.HOUR_OF_DAY);
+        int minute = cal.get(Calendar.MINUTE);
+        boolean active = hour >= ACTIVE_START_HOUR && hour < ACTIVE_END_HOUR;
+
+        for (Reminder r : rules) {
+            if (r == null || !r.enabled) continue;
+            Long last = lastFiredMs.get(r.id);
+            long sinceMin = last == null ? Long.MAX_VALUE : (nowMs - last) / 60_000L;
+
+            switch (r.kind) {
+                case MOVE:
+                    // Quiet hours, only when we actually know the hour is empty, and not before
+                    // the hour has had a chance to accumulate steps.
+                    if (!active || snap.stepsThisHour < 0 || snap.stepsThisHour > 0) break;
+                    if (minute < MOVE_SETTLE_MINUTES) break;
+                    if (sinceMin < r.intervalMinutes) break;
+                    out.add(new Due(r, APP_LABEL, "Time to move — no steps this hour"));
+                    break;
+
+                case WATER:
+                    if (!active || sinceMin < r.intervalMinutes) break;
+                    out.add(new Due(r, APP_LABEL, "Time for some water"));
+                    break;
+
+                case STAND:
+                    if (!active || sinceMin < r.intervalMinutes) break;
+                    if (snap.standingTotal == 0) {
+                        out.add(new Due(r, APP_LABEL, "You have not stood up today"));
+                    }
+                    break;
+
+                case SLEEP: {
+                    if (sleepTargetHour < 0 || hour != sleepTargetHour || minute > 5) break;
+                    if (sinceMin < 20 * 60) break;              // once per day
+                    String label = snap.sleepLabel();
+                    String text = label.isEmpty()
+                            ? "Time to wind down"
+                            : "Time to wind down — you slept " + label + " last night";
+                    out.add(new Due(r, APP_LABEL, text));
+                    break;
+                }
+
+                case CUSTOM:
+                    if (r.message == null || r.message.isEmpty()) break;
+                    if (!active || sinceMin < r.intervalMinutes) break;
+                    out.add(new Due(r, APP_LABEL, r.message));
+                    break;
+
+                default:
+                    break;
+            }
+        }
+        return out;
+    }
+
+    /** Firmware icon token to use for the reminder notification. */
+    public static String appToken() {
+        return APP_TOKEN;
+    }
+
+    public static String appLabel() {
+        return APP_LABEL;
+    }
+
+    /** Parse "move", "water", "stand", "sleep", or "custom:<text>". Null when unrecognised. */
+    public static Reminder parseRule(String spec) {
+        if (spec == null || spec.isEmpty()) return null;
+        if (spec.startsWith("custom:")) {
+            return new Reminder("custom", Kind.CUSTOM, true, 120, spec.substring(7));
+        }
+        switch (spec.toLowerCase()) {
+            case "move": return new Reminder("move", Kind.MOVE, true, 60, null);
+            case "water": return new Reminder("water", Kind.WATER, true, 120, null);
+            case "stand": return new Reminder("stand", Kind.STAND, true, 120, null);
+            case "sleep": return new Reminder("sleep", Kind.SLEEP, true, 0, null);
+            default: return null;
+        }
+    }
+}

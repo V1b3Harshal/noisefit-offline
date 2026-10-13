@@ -33,7 +33,9 @@ import java.io.ByteArrayOutputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
@@ -163,6 +165,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         createChannel();
         ble = new BleManager(this, this);
         registerReceiver(volumeReceiver, new IntentFilter(VOLUME_CHANGED_ACTION));
+        initReminders();
+        mainHandler.postDelayed(reminderTick, REMINDER_TICK_MS);
+        mainHandler.postDelayed(syncTick, syncIntervalMs);
     }
 
     @Override
@@ -216,6 +221,8 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 lastController.unregisterCallback(mediaCallback);
             } catch (Exception ignored) { }
         }
+        mainHandler.removeCallbacks(reminderTick);
+        mainHandler.removeCallbacks(syncTick);
         stopFindPhone();
         if (ble != null) ble.disconnect();
         if (instance == this) instance = null;
@@ -359,6 +366,11 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     /** Delete a dial the watch holds (id 82). */
     public void removeWatchFace(String id) {
         ble.removeWatchFace(id);
+    }
+
+    /** Latest health figures gathered by the sync. */
+    public HealthSnapshot healthSnapshot() {
+        return ble.getHealthSnapshot();
     }
 
     /** Stage-0 OTA recon: ask whether the watch would accept an update of this SEType. */
@@ -772,6 +784,140 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     public void onWatchMessage(int id, byte[] payload) {
         for (UiListener l : uiListeners) l.onServiceWatchMessage(id, payload);
     }
+
+    // ---------------- reminders ----------------
+
+    private static final String REMINDER_PREFS = "reminders";
+    /** How often to re-run the rule set. Cheap: it only reads the snapshot and the clock. */
+    private static final long REMINDER_TICK_MS = 60_000;
+    /** How often to re-pull the health archive. The watch only samples HR every 5 min anyway. */
+    private static final long DEFAULT_SYNC_INTERVAL_MS = 15 * 60_000;
+
+    private List<ReminderEngine.Reminder> reminderRules;
+    private long syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS;
+    private boolean autoSync = true;
+    private int sleepTargetHour = 23;
+    private final Map<String, Long> lastFiredMs = new HashMap<>();
+
+    private android.content.SharedPreferences reminderPrefs() {
+        return getSharedPreferences(REMINDER_PREFS, MODE_PRIVATE);
+    }
+
+    /** Load rules + last-fired times; call once from onCreate. */
+    private void initReminders() {
+        reminderRules = ReminderEngine.defaultRules();
+        android.content.SharedPreferences p = reminderPrefs();
+        sleepTargetHour = p.getInt("sleepTargetHour", 23);
+        syncIntervalMs = p.getLong("syncIntervalMs", DEFAULT_SYNC_INTERVAL_MS);
+        autoSync = p.getBoolean("autoSync", true);
+        for (ReminderEngine.Reminder r : reminderRules) {
+            r.enabled = p.getBoolean("enabled." + r.id, r.enabled);
+            lastFiredMs.put(r.id, p.getLong("fired." + r.id, 0L));
+        }
+        // restore any custom rules
+        String custom = p.getString("custom", "");
+        if (!custom.isEmpty()) {
+            ReminderEngine.Reminder r = ReminderEngine.parseRule("custom:" + custom);
+            if (r != null) {
+                r.enabled = p.getBoolean("enabled.custom", false);
+                lastFiredMs.put("custom", p.getLong("fired.custom", 0L));
+                reminderRules.add(r);
+            }
+        }
+    }
+
+    private void persistReminders() {
+        android.content.SharedPreferences.Editor e = reminderPrefs().edit();
+        for (ReminderEngine.Reminder r : reminderRules) {
+            e.putBoolean("enabled." + r.id, r.enabled);
+            e.putLong("fired." + r.id, lastFiredMs.getOrDefault(r.id, 0L));
+        }
+        e.putInt("sleepTargetHour", sleepTargetHour);
+        e.putLong("syncIntervalMs", syncIntervalMs);
+        e.putBoolean("autoSync", autoSync);
+        e.apply();
+    }
+
+    /** One pass of the rule set; pushes anything due and records when it fired. */
+    private void runReminders() {
+        if (reminderRules == null) return;
+        long now = System.currentTimeMillis();
+        List<ReminderEngine.Due> due = ReminderEngine.due(
+                reminderRules, ble.getHealthSnapshot(), now, lastFiredMs, sleepTargetHour);
+        for (ReminderEngine.Due d : due) {
+            log("[*] Reminder [" + d.reminder.id + "] -> " + d.text);
+            sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), d.title, d.text);
+            lastFiredMs.put(d.reminder.id, now);
+        }
+        if (!due.isEmpty()) persistReminders();
+    }
+
+    public List<ReminderEngine.Reminder> reminderRules() {
+        return reminderRules;
+    }
+
+    public void setReminderEnabled(String id, boolean enabled) {
+        for (ReminderEngine.Reminder r : reminderRules) {
+            if (r.id.equals(id)) {
+                r.enabled = enabled;
+                log("[*] Reminder " + id + " " + (enabled ? "ON" : "OFF"));
+            }
+        }
+        persistReminders();
+    }
+
+    /** Fire a rule's text now, regardless of schedule — for testing without waiting. */
+    public void testReminder(String spec) {
+        ReminderEngine.Reminder r = ReminderEngine.parseRule(spec);
+        if (r == null) {
+            log("[!] Unknown reminder: " + spec + " (try move|water|stand|sleep|custom:<text>)");
+            return;
+        }
+        String text = r.message != null ? r.message : defaultText(r);
+        log("[*] Reminder TEST [" + r.id + "] -> " + text);
+        sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), "Reminder", text);
+    }
+
+    private static String defaultText(ReminderEngine.Reminder r) {
+        switch (r.kind) {
+            case MOVE: return "Time to move — no steps this hour";
+            case WATER: return "Time for some water";
+            case STAND: return "You have not stood up today";
+            case SLEEP: return "Time to wind down";
+            default: return r.message == null ? "" : r.message;
+        }
+    }
+
+    public void setSleepTargetHour(int hour) {
+        sleepTargetHour = hour;
+        log("[*] Sleep reminder hour -> " + (hour < 0 ? "off" : hour));
+        persistReminders();
+    }
+
+    public void setAutoSync(boolean on) {
+        autoSync = on;
+        log("[*] Auto health sync " + (on ? "ON every " + (syncIntervalMs / 60_000) + " min" : "OFF"));
+        persistReminders();
+    }
+
+    private final Runnable reminderTick = new Runnable() {
+        @Override
+        public void run() {
+            runReminders();
+            mainHandler.postDelayed(this, REMINDER_TICK_MS);
+        }
+    };
+
+    private final Runnable syncTick = new Runnable() {
+        @Override
+        public void run() {
+            if (autoSync) {
+                log("[*] Auto health sync (every " + (syncIntervalMs / 60_000) + " min)");
+                ble.fetchHealth();
+            }
+            mainHandler.postDelayed(this, syncIntervalMs);
+        }
+    };
 
     // ---------------- find my phone (watch -> phone, id 160) ----------------
 

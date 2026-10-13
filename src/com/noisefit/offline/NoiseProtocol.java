@@ -134,12 +134,14 @@ public class NoiseProtocol {
      */
     public static byte[] makeAppNotification(String appName, String pageName,
                                              String title, String text, String ticker) {
+        // The watch font has no emoji; unsupported characters render as tofu boxes. Strip them
+        // here so no caller can accidentally send one (see WatchText).
         PbWriter app = new PbWriter();
-        app.writeString(1, appName != null ? appName : "");
-        app.writeString(2, pageName != null ? pageName : "");
-        app.writeString(3, title != null ? title : "");
-        app.writeString(4, text != null ? text : "");
-        app.writeString(5, ticker != null ? ticker : "");
+        app.writeString(1, WatchText.sanitize(appName, 50));
+        app.writeString(2, WatchText.sanitize(pageName, 50));
+        app.writeString(3, WatchText.sanitizeTitle(title));
+        app.writeString(4, WatchText.sanitizeText(text));
+        app.writeString(5, WatchText.sanitizeTitle(ticker));
 
         PbWriter notif = new PbWriter();
         notif.writeSubMessage(2, app.toByteArray());                // app_notification
