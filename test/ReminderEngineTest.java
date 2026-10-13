@@ -1,6 +1,7 @@
 package com.noisefit.offline;
 
 import java.util.Calendar;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -95,6 +96,46 @@ public class ReminderEngineTest {
         assertEquals("all rules disabled -> nothing fires", 0,
                 due(rules, snap, afternoon, new HashMap<>(), 23).size());
         for (ReminderEngine.Reminder r : rules) r.enabled = true;
+
+        // ---------------------------------------------------------------- per-reminder replies
+        ReminderEngine.Reminder mv = ReminderEngine.parseRule("move");
+        assertEquals("MOVE offers three replies", 3, mv.replies.size());
+        assertEquals("MOVE reply 1", "Done", mv.replies.get(0));
+        assertTrue("MOVE has an opt-out", mv.replies.contains("Not today"));
+
+        ReminderEngine.Reminder wt = ReminderEngine.parseRule("water");
+        assertEquals("WATER reply set", 2, wt.replies.size());
+        assertEquals("WATER affirmative", "Drank", wt.replies.get(0));
+
+        // replies map back to actions, matched case-insensitively
+        assertEquals("Done -> DONE", ReminderEngine.ReplyAction.DONE,
+                ReminderEngine.interpret(mv, "Done"));
+        assertEquals("done lowercase -> DONE", ReminderEngine.ReplyAction.DONE,
+                ReminderEngine.interpret(mv, "done"));
+        assertEquals("Later -> SNOOZE", ReminderEngine.ReplyAction.SNOOZE,
+                ReminderEngine.interpret(mv, "Later"));
+        assertEquals("Not today -> SKIP_TODAY", ReminderEngine.ReplyAction.SKIP_TODAY,
+                ReminderEngine.interpret(mv, "Not today"));
+        assertEquals("stray text -> UNKNOWN", ReminderEngine.ReplyAction.UNKNOWN,
+                ReminderEngine.interpret(mv, "banana"));
+        assertEquals("another rule's reply does not match", ReminderEngine.ReplyAction.UNKNOWN,
+                ReminderEngine.interpret(mv, "Drank"));
+        assertEquals("null reply is safe", ReminderEngine.ReplyAction.UNKNOWN,
+                ReminderEngine.interpret(mv, null));
+
+        // a snoozed rule stays silent until the snooze expires
+        ReminderEngine.Reminder sn = ReminderEngine.parseRule("move");
+        sn.snoozedUntilMs = afternoon + 10 * 60_000L;
+        HealthSnapshot sn2 = new HealthSnapshot();
+        sn2.updatedAtMs = 1;
+        sn2.stepsThisHour = 0;
+        List<ReminderEngine.Reminder> only = new ArrayList<>();
+        only.add(sn);
+        assertTrue("snoozed rule is silent",
+                !fired(due(only, sn2, afternoon, new HashMap<>(), -1), "move"));
+        // +50min lands at 15:20, i.e. past MOVE_SETTLE_MINUTES (the guard blocks :01-:19)
+        assertTrue("rule fires again once the snooze expires",
+                fired(due(only, sn2, afternoon + 50 * 60_000L, new HashMap<>(), -1), "move"));
 
         // ---------------------------------------------------------------- parsing
         assertEquals("parse move", ReminderEngine.Kind.MOVE,

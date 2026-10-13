@@ -795,7 +795,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             refreshNotification();
             // The watch holds these globally; getting them in means tapping the reply icon shows
             // real options instead of "set quick replies in the app".
-            ble.setQuickReplies(ReminderEngine.quickReplies());
+            ble.setQuickReplies(ReminderEngine.messagingReplies());
         }
         else if (state == BleManager.STATE_DISCONNECTED) {
             deviceLabel = null;
@@ -871,7 +871,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 reminderRules, ble.getHealthSnapshot(), now, lastFiredMs, sleepTargetHour);
         for (ReminderEngine.Due d : due) {
             log("[*] Reminder [" + d.reminder.id + "] -> " + d.text);
-            pushReminder(d.text);
+            pushReminder(d.reminder, d.text);
             lastFiredMs.put(d.reminder.id, now);
         }
         if (!due.isEmpty()) persistReminders();
@@ -882,14 +882,21 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
      * heading with a message icon instead of the app path's fixed "Messenger" heading -- the
      * presentation the watch's own reminders use, and the one preferred on hardware.
      */
-    private void pushReminder(String text) {
-        // Reminders deliberately avoid the system path: that category is what offers the watch's
-        // quick-reply affordance, and a reply button on "time to move" has nothing to reply to.
-        if (reminderViaSystemPath && false) {
-            sendSystemNotification(text);
-        } else {
-            sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), "Reminder", text);
+    /**
+     * Deliver a reminder, with its own reply options.
+     *
+     * <p>The watch holds only ONE quick-reply list (id 182), so we swap it to this reminder's
+     * options immediately before pushing. We control the timing, so the list the user sees always
+     * matches the notification they are looking at.
+     */
+    private void pushReminder(ReminderEngine.Reminder r, String text) {
+        if (r != null) {
+            pendingReminder = r;
+            if (r.replies != null && !r.replies.isEmpty()) {
+                ble.setQuickReplies(r.replies);
+            }
         }
+        sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), "Reminder", text);
     }
 
     /** Whether forwarded app notifications should use the system path too. Default: yes. */
@@ -907,7 +914,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     /** true = id 178 (MESSAGE heading), false = id 179 (Messenger heading). */
     /** Push the canned replies and report what the watch holds. */
     public void pushQuickReplies() {
-        ble.setQuickReplies(ReminderEngine.quickReplies());
+        ble.setQuickReplies(ReminderEngine.messagingReplies());
     }
 
     /** Feed a reply through the same path the watch uses, for testing without tapping it. */
@@ -952,7 +959,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         }
         String text = r.message != null ? r.message : defaultText(r);
         log("[*] Reminder TEST [" + r.id + "] -> " + text);
-        pushReminder(text);
+        pushReminder(r, text);
     }
 
     private static String defaultText(ReminderEngine.Reminder r) {
@@ -1063,6 +1070,30 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
      */
     @Override
     public void onQuickReply(String phoneNumber, String text) {
+        // A reply to one of OUR reminders: act on it rather than feeding a notification.
+        ReminderEngine.Reminder r = pendingReminder;
+        if (r != null) {
+            ReminderEngine.ReplyAction action = ReminderEngine.interpret(r, text);
+            log("[*] Reminder reply [" + r.id + "] \"" + text + "\" -> " + action);
+            switch (action) {
+                case SNOOZE:
+                    r.snoozedUntilMs = System.currentTimeMillis() + SNOOZE_MS;
+                    log("[*] Reminder " + r.id + " snoozed for " + (SNOOZE_MS / 60_000) + " min");
+                    break;
+                case SKIP_TODAY:
+                    r.snoozedUntilMs = System.currentTimeMillis() + 12 * 60 * 60_000L;
+                    log("[*] Reminder " + r.id + " skipped for today");
+                    break;
+                case DONE:
+                default:
+                    r.snoozedUntilMs = 0;
+                    break;
+            }
+            lastFiredMs.put(r.id, System.currentTimeMillis());
+            persistReminders();
+            pendingReminder = null;
+            return;
+        }
         if (replyTarget == null || text == null || text.isEmpty()) {
             log("[!] Quick reply \"" + text + "\" but no notification is waiting for a reply");
             return;
@@ -1097,6 +1128,11 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     }
 
     private static volatile ReplyTarget replyTarget = null;
+
+    /** The reminder the most recent notification was for, so a reply can be matched to it. */
+    private volatile ReminderEngine.Reminder pendingReminder = null;
+    /** How long "Later" defers a rule. */
+    private static final long SNOOZE_MS = 30 * 60_000;
 
     /** Remember the most recent replyable notification, so a watch reply has somewhere to go. */
     public static void setReplyTarget(ReplyTarget target) {

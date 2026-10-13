@@ -21,6 +21,61 @@ import java.util.Map;
  */
 public final class ReminderEngine {
 
+    /** Replies offered per reminder kind: an action, a deferral, and an opt-out. */
+    public static List<String> defaultReplies(Kind kind) {
+        List<String> out = new ArrayList<>();
+        switch (kind) {
+            case MOVE:
+                out.add("Done");
+                out.add("Later");
+                out.add("Not today");
+                break;
+            case WATER:
+                out.add("Drank");
+                out.add("Later");
+                break;
+            case STAND:
+                out.add("Stood up");
+                out.add("Later");
+                break;
+            case SLEEP:
+                out.add("Going to bed");
+                out.add("Not yet");
+                break;
+            default:
+                out.add("Done");
+                out.add("Later");
+                break;
+        }
+        return out;
+    }
+
+    /** What a tapped reply means. */
+    public enum ReplyAction { DONE, SNOOZE, SKIP_TODAY, UNKNOWN }
+
+    /**
+     * Interpret a tapped reply against the reminder it was shown with. Matched case-insensitively
+     * on the reply text we offered, so it stays correct even when an LLM generated the wording.
+     */
+    public static ReplyAction interpret(Reminder r, String reply) {
+        if (reply == null || r == null || r.replies == null) return ReplyAction.UNKNOWN;
+        String t = reply.trim().toLowerCase();
+        for (String option : r.replies) {
+            if (!option.trim().toLowerCase().equals(t)) continue;
+            switch (option.trim().toLowerCase()) {
+                case "done": case "drank": case "stood up": case "going to bed":
+                    return ReplyAction.DONE;
+                case "later": case "not yet":
+                    return ReplyAction.SNOOZE;
+                case "not today": case "ignore today":
+                    return ReplyAction.SKIP_TODAY;
+                default:
+                    return ReplyAction.UNKNOWN;
+            }
+        }
+        return ReplyAction.UNKNOWN;
+    }
+
     /** Kind of reminder; drives which rule runs and what the default text is. */
     public enum Kind { MOVE, WATER, STAND, SLEEP, CUSTOM }
 
@@ -33,6 +88,17 @@ public final class ReminderEngine {
         public int intervalMinutes;
         /** Free text for CUSTOM; rules without one use a built-in template. */
         public String message;
+        /**
+         * The canned replies offered for THIS reminder.
+         *
+         * <p>The watch holds only one global quick-reply list (id 182), but the reply it sends back
+         * carries a phone_number identifying which notification was answered — so we swap the list
+         * immediately before pushing each notification and the options always match what the user
+         * just saw. An LLM choosing what to send can therefore choose the replies too.
+         */
+        public List<String> replies;
+        /** Set when a reply asked to be reminded again, so the rule can re-arm. */
+        public long snoozedUntilMs = 0;
 
         public Reminder(String id, Kind kind, boolean enabled, int intervalMinutes, String message) {
             this.id = id;
@@ -40,6 +106,7 @@ public final class ReminderEngine {
             this.enabled = enabled;
             this.intervalMinutes = intervalMinutes;
             this.message = message;
+            this.replies = defaultReplies(kind);
         }
     }
 
@@ -100,6 +167,7 @@ public final class ReminderEngine {
 
         for (Reminder r : rules) {
             if (r == null || !r.enabled) continue;
+            if (r.snoozedUntilMs > nowMs) continue;      // replied "Later"
             Long last = lastFiredMs.get(r.id);
             long sinceMin = last == null ? Long.MAX_VALUE : (nowMs - last) / 60_000L;
 
@@ -149,8 +217,8 @@ public final class ReminderEngine {
         return out;
     }
 
-    /** Canned replies pushed to the watch for messaging notifications. */
-    public static List<String> quickReplies() {
+    /** Replies pushed to the watch for messaging notifications (the global default set). */
+    public static List<String> messagingReplies() {
         List<String> out = new ArrayList<>();
         out.add("On my way");
         out.add("Yes");
