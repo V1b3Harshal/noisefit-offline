@@ -22,12 +22,14 @@ javac -encoding UTF-8 -Xlint:-options \
     src/com/noisefit/offline/ReminderEngine.java \
     src/com/noisefit/offline/WatchText.java \
     src/com/noisefit/offline/NotificationFilter.java \
+    src/com/noisefit/offline/Trends.java \
     test/WearDecodeTest.java \
     test/FitnessDecodeTest.java \
     test/AppIconsTest.java \
     test/ReminderEngineTest.java \
     test/WatchTextTest.java \
-    test/NotificationFilterTest.java
+    test/NotificationFilterTest.java \
+    test/TrendsTest.java
 
 echo "[*] Running tests..."
 java -cp "$OUT" com.noisefit.offline.WearDecodeTest
@@ -36,3 +38,4 @@ java -cp "$OUT" com.noisefit.offline.AppIconsTest
 java -cp "$OUT" com.noisefit.offline.ReminderEngineTest
 java -cp "$OUT" com.noisefit.offline.WatchTextTest
 java -cp "$OUT" com.noisefit.offline.NotificationFilterTest
+java -cp "$OUT" com.noisefit.offline.TrendsTest

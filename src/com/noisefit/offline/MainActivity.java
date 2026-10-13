@@ -61,6 +61,7 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
 
     private static final int REQ_PERMISSIONS = 1001;
     private final List<String[]> pendingCmds = new ArrayList<>();
+    private final List<Consumer<WatchLinkService>> pendingActions = new ArrayList<>();
 
     /** Bound client of the link service; null until {@link #connection} reports a successful bind. */
     private WatchLinkService service;
@@ -74,6 +75,7 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             service.addUiListener(MainActivity.this);
             playBackHistory();
             flushPending();
+            flushPendingActions();
             syncFromService();
         }
 
@@ -170,6 +172,18 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             final String app = fallback(it.getStringExtra("app"), "other");
             final String title = fallback(it.getStringExtra("title"), "Icon test");
             onLink(s -> s.sendNotification(app, app, title, "app_name=" + app));
+            return;
+        }
+
+        // Stored health history + trends
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd history
+        if ("history".equals(cmd)) {
+            onLink(s2 -> {
+                List<Trends.Day> days = s2.historyDays(90);
+                log("[*] History: " + days.size() + " day(s) stored");
+                for (Trends.Day d : days) log("      " + d);
+                for (String line : s2.historyInsights(30)) log("[*] " + line);
+            });
             return;
         }
 
@@ -444,10 +458,23 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
         WatchLinkService.ensureStarted(this);
         WatchLinkService s = service;
         if (s == null) {
-            log("[!] Link service not bound yet — try again");
+            // Binding is asynchronous, and an ADB intent is delivered before onStart has bound, so
+            // these commands used to fail with "not bound yet" on a cold start. Queue and run on
+            // connect, exactly like the older enqueue/flushPending path does.
+            pendingActions.add(action);
+            log("[*] Link service not bound yet — queued");
             return;
         }
         action.accept(s);
+    }
+
+    /** Deferred service actions; flushed once the binding lands. */
+    private void flushPendingActions() {
+        if (pendingActions.isEmpty()) return;
+        for (Consumer<WatchLinkService> a : new ArrayList<>(pendingActions)) {
+            if (service != null) a.accept(service);
+        }
+        pendingActions.clear();
     }
 
     /** Replay the service's recent bus log so a (re)opened activity shows what happened. */

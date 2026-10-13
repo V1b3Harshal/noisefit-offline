@@ -34,6 +34,13 @@ public final class HealthSnapshot {
     /** Which hour bucket index the steps figure came from (0-23), or -1. */
     public int hourBucket = -1;
 
+    /**
+     * The calendar day this data describes, "YYYY-MM-DD", taken from the catalog entry the dataset
+     * arrived under -- NOT the day it was fetched. The watch serves yesterday's sleep today, so
+     * stamping rows with the fetch date would file them under the wrong day.
+     */
+    public String day = null;
+
     /** When this snapshot was last refreshed. */
     public long updatedAtMs = 0;
 
@@ -50,7 +57,7 @@ public final class HealthSnapshot {
 
     @Override
     public String toString() {
-        return "stepsToday=" + stepsToday + " stepsThisHour=" + stepsThisHour
+        return "day=" + day + " stepsToday=" + stepsToday + " stepsThisHour=" + stepsThisHour
                 + " sleep=" + sleepLabel() + " standing=" + standingTotal
                 + " spo2=" + lastSpo2 + " stress=" + lastStress + " battery=" + batteryPct;
     }

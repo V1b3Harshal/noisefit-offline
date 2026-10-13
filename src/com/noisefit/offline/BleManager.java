@@ -106,6 +106,8 @@ public class BleManager {
         void onFindPhone(int mode);
         /** Watch sent SEND_QUICK_REPLY_MESSAGE (id 183) — a canned reply the user tapped. */
         void onQuickReply(String phoneNumber, String text);
+        /** A full archive sync finished; the snapshot holds the merged result. */
+        void onHealthSyncComplete(HealthSnapshot snapshot);
         void onLog(String logMessage);
     }
 
@@ -1142,6 +1144,7 @@ public class BleManager {
                 default:
                     return;
             }
+            snapshot.day = healthCurrentDay;
             snapshot.updatedAtMs = System.currentTimeMillis();
         } catch (Exception e) {
             // a snapshot is best-effort; never let it break the sync
@@ -1175,6 +1178,8 @@ public class BleManager {
     private List<Fitness.TypeId> healthQueue;
     private int healthIndex;
     private boolean healthSyncing;
+    /** Date of the catalog entry currently being fetched, applied to the data it returns. */
+    private String healthCurrentDay = null;
 
     /**
      * Pull the whole on-device health archive: one dataset per round trip, each ACKed (id 115)
@@ -1196,11 +1201,14 @@ public class BleManager {
         if (!healthSyncing || healthQueue == null) return;
         if (healthIndex >= healthQueue.size()) {
             logi("[+] Health sync complete — " + healthQueue.size() + " dataset(s) pulled");
+            final HealthSnapshot done = snapshot;
+            mainHandler.post(() -> listener.onHealthSyncComplete(done));
             healthSyncing = false;
             healthQueue = null;
             return;
         }
         Fitness.TypeId t = healthQueue.get(healthIndex);
+        healthCurrentDay = t.dateLabel();
         logi(String.format("[*] Health %d/%d -> %s", healthIndex + 1, healthQueue.size(), t));
         sendApricotPacket(Fitness.makeRequest(t.raw));
     }

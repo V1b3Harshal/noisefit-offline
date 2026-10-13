@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -813,6 +814,24 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         for (UiListener l : uiListeners) l.onServiceWatchMessage(id, payload);
     }
 
+    // ---------------- health history ----------------
+
+    private HealthStore healthStore;
+
+    /** Persist the merged snapshot against the day it describes. */
+    @Override
+    public void onHealthSyncComplete(HealthSnapshot snapshot) {
+        if (healthStore == null) healthStore = new HealthStore(this);
+        healthStore.upsert(snapshot);
+        log("[*] History: stored " + snapshot.day + " (" + healthStore.count() + " day(s) total)");
+    }
+
+    /** "12h 30m" or "-". */
+    public HealthStore history() {
+        if (healthStore == null) healthStore = new HealthStore(this);
+        return healthStore;
+    }
+
     // ---------------- reminders ----------------
 
     private static final String REMINDER_PREFS = "reminders";
@@ -926,6 +945,14 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             if (r.id.equals(id)) return r;
         }
         return null;
+    }
+
+    public List<String> historyInsights(int days) {
+        return Trends.insights(history().recentDays(days));
+    }
+
+    public List<Trends.Day> historyDays(int days) {
+        return history().recentDays(days);
     }
 
     /** Push the canned replies and report what the watch holds. */
