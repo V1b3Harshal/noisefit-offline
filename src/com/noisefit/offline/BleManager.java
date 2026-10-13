@@ -108,6 +108,8 @@ public class BleManager {
         void onQuickReply(String phoneNumber, String text);
         /** A full archive sync finished; the snapshot holds the merged result. */
         void onHealthSyncComplete(HealthSnapshot snapshot);
+        /** A scheduled event on the watch fired; time to re-arm the next occurrence. */
+        void onWatchEventFired();
         void onLog(String logMessage);
     }
 
@@ -662,6 +664,40 @@ public class BleManager {
             case 123:
                 logi("[*] Fitness frame (" + Wear.name(id) + ", " + payload.length + "B)");
                 break;
+            case 211: {
+                byte[] menu = Wear.rawField(payload, 15);
+                byte[] list = menu == null ? null : Wear.rawField(menu, 2);
+                if (list == null) {
+                    logi("[*] Watch events: none set");
+                    break;
+                }
+                int n = 0;
+                int maxEv = -1;
+                PbReader r = new PbReader(list);
+                while (r.hasMore()) {
+                    PbReader.Field f = r.nextField();
+                    if (f == null) break;
+                    if (f.number == 2 && f.wireType == PbWriter.WIRE_VARINT) {
+                        maxEv = (int) f.varintValue;             // support_max_events
+                    } else if (f.number == 1 && f.rawBytes != null) {
+                        n++;
+                        byte[] t = Wear.rawField(f.rawBytes, 2);
+                        logi("      event " + n + ": \"" + strField(f.rawBytes, 1) + "\" at "
+                                + (t == null ? "?" : (varintField(t, 1) + "-" + varintField(t, 2) + "-"
+                                + varintField(t, 3) + " " + varintField(t, 4) + ":"
+                                + varintField(t, 5))));
+                    }
+                }
+                logi("[*] Watch events: " + n + " set, capacity " + maxEv);
+                break;
+            }
+            case 765: {
+                // DEVICE_NOTIFY_APP_REMINDER_EVENT: an event on the watch has fired. Because events
+                // are one-shot, this is the cue to re-arm the next occurrence.
+                logi("[*] Watch reports a reminder event fired (id:765)");
+                mainHandler.post(() -> listener.onWatchEventFired());
+                break;
+            }
             case 181: {
                 byte[] nf = Wear.rawField(payload, 13);
                 byte[] list = nf == null ? null : Wear.rawField(nf, 5);
@@ -1163,6 +1199,20 @@ public class BleManager {
         } catch (Exception e) {
             // a snapshot is best-effort; never let it break the sync
         }
+    }
+
+    // ---------------- scheduled events (stored on the watch) ----------------
+
+    /** Push the full event list. The watch replaces its list, so always send the whole set. */
+    public void setEvents(java.util.List<NoiseProtocol.WatchEvent> events) {
+        logi("[*] Set watch events -> id:212 (" + (events == null ? 0 : events.size()) + ")");
+        sendApricotPacket(NoiseProtocol.makeEventInfoList(events));
+    }
+
+    /** Ask the watch which events it holds: SEWear{id:211}. */
+    public void fetchEvents() {
+        logi("[*] Request watch events -> id:211");
+        sendApricotPacket(NoiseProtocol.makeRequestEventList());
     }
 
     // ---------------- watch faces ----------------

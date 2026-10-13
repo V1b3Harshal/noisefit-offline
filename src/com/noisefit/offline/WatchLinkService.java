@@ -801,6 +801,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             // The watch holds these globally; getting them in means tapping the reply icon shows
             // real options instead of "set quick replies in the app".
             ble.setQuickReplies(ReminderEngine.messagingReplies());
+            syncWatchEvents();
         }
         else if (state == BleManager.STATE_DISCONNECTED) {
             deviceLabel = null;
@@ -812,6 +813,56 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     @Override
     public void onWatchMessage(int id, byte[] payload) {
         for (UiListener l : uiListeners) l.onServiceWatchMessage(id, payload);
+    }
+
+    // ---------------- scheduled events on the watch ----------------
+
+    /** Events are one-shot, so a daily reminder is re-armed as the next occurrence after firing. */
+    @Override
+    public void onWatchEventFired() {
+        log("[*] Watch event fired — re-arming the schedule");
+        syncWatchEvents();
+    }
+
+    /**
+     * Push the current schedule to the watch.
+     *
+     * <p>Only time-based rules go here: the watch stores a handful of fixed-date alarms, so an
+     * interval rule like "you have not moved" cannot live in it. Those stay as notifications, which
+     * is why the two mechanisms exist side by side.
+     */
+    public void syncWatchEvents() {
+        java.util.List<NoiseProtocol.WatchEvent> events = new java.util.ArrayList<>();
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        for (ReminderEngine.Reminder r : reminderRules) {
+            if (!r.enabled) continue;
+            int hour = -1;
+            String text = null;
+            if (r.kind == ReminderEngine.Kind.SLEEP && sleepTargetHour >= 0) {
+                hour = sleepTargetHour;
+                String label = ble.getHealthSnapshot().sleepLabel();
+                text = label.isEmpty() ? "Wind down" : "Wind down — slept " + label;
+            } else if (r.kind == ReminderEngine.Kind.CUSTOM && r.scheduledHour >= 0) {
+                hour = r.scheduledHour;
+                text = r.message;
+            }
+            if (hour < 0 || text == null) continue;
+            java.util.Calendar t = ReminderEngine.nextOccurrence(hour, c);
+            events.add(new NoiseProtocol.WatchEvent(text, t.get(java.util.Calendar.YEAR),
+                    t.get(java.util.Calendar.MONTH) + 1, t.get(java.util.Calendar.DAY_OF_MONTH),
+                    hour, 0));
+        }
+        if (events.isEmpty()) {
+            log("[*] No time-based rules to schedule on the watch");
+            ble.setEvents(events);                 // clear any stale schedule
+            return;
+        }
+        for (NoiseProtocol.WatchEvent e : events) log("[*] Scheduling on watch: " + e);
+        ble.setEvents(events);
+    }
+
+    public void showWatchEvents() {
+        ble.fetchEvents();
     }
 
     // ---------------- health history ----------------
@@ -991,6 +1042,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             }
         }
         persistReminders();
+        syncWatchEvents();
     }
 
     /** Fire a rule's text now, regardless of schedule — for testing without waiting. */
@@ -1019,6 +1071,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         sleepTargetHour = hour;
         log("[*] Sleep reminder hour -> " + (hour < 0 ? "off" : hour));
         persistReminders();
+        syncWatchEvents();
     }
 
     public void setAutoSync(boolean on) {

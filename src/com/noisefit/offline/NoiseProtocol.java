@@ -207,6 +207,75 @@ public class NoiseProtocol {
         return wear.toByteArray();
     }
 
+    // ---------------------------------------------------------------- scheduled events
+
+    public static final int ID_GET_EVENT_INFO_LIST = 211;
+    public static final int ID_SET_EVENT_INFO_LIST = 212;
+
+    /**
+     * A scheduled event stored ON THE WATCH: a description plus a wall-clock time.
+     *
+     * <p>This is the watch's own alarm mechanism — verified on hardware to fire with native snooze
+     * and stop, and to survive the phone being off or our app being dead. Which is the whole point:
+     * notification-based reminders depend on our phone-side timer staying alive.
+     *
+     * <p>Events are <b>one-shot</b> (a full date and time, not a recurrence), so a daily reminder has
+     * to be re-armed after it fires.
+     */
+    public static final class WatchEvent {
+        public final String description;
+        public final int year, month, day, hour, minute;
+
+        public WatchEvent(String description, int year, int month, int day, int hour, int minute) {
+            this.description = description;
+            this.year = year;
+            this.month = month;
+            this.day = day;
+            this.hour = hour;
+            this.minute = minute;
+        }
+
+        @Override
+        public String toString() {
+            return String.format(java.util.Locale.ENGLISH, "%04d-%02d-%02d %02d:%02d \"%s\"",
+                    year, month, day, hour, minute, description);
+        }
+    }
+
+    /** SET_EVENT_INFO_LIST (id 212). The watch holds a limited number (6 on this firmware). */
+    public static byte[] makeEventInfoList(java.util.List<WatchEvent> events) {
+        PbWriter list = new PbWriter();
+        if (events != null) {
+            for (WatchEvent e : events) {
+                PbWriter t = new PbWriter();
+                t.writeInt32(1, e.year);
+                t.writeInt32(2, e.month);
+                t.writeInt32(3, e.day);
+                t.writeInt32(4, e.hour);
+                t.writeInt32(5, e.minute);
+                t.writeInt32(6, 0);                              // second
+                PbWriter item = new PbWriter();
+                item.writeString(1, WatchText.sanitize(e.description, 50));
+                item.writeSubMessage(2, t.toByteArray());        // SETime
+                item.writeBool(3, false);                        // Event_is_finish
+                list.writeSubMessage(1, item.toByteArray());     // SEList.list
+            }
+        }
+        PbWriter menu = new PbWriter();
+        menu.writeSubMessage(2, list.toByteArray());             // SESettingMenu.event_info_list
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_SET_EVENT_INFO_LIST);
+        wear.writeSubMessage(15, menu.toByteArray());            // SEWear.setting_menu
+        return wear.toByteArray();
+    }
+
+    /** REQUEST the watch's current event list. */
+    public static byte[] makeRequestEventList() {
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_GET_EVENT_INFO_LIST);
+        return wear.toByteArray();
+    }
+
     // ---------------------------------------------------------------- quick replies
 
     public static final int ID_GET_QUICK_REPLY_LIST = 181;

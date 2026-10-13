@@ -123,6 +123,13 @@ public final class ReminderEngine {
         public List<String> replies;
         /** Set when a reply asked to be reminded again, so the rule can re-arm. */
         public long snoozedUntilMs = 0;
+        /**
+         * For CUSTOM rules: the hour of day to schedule as a WATCH EVENT, or -1 for none.
+         *
+         * <p>Events are stored on the watch, so they fire even with the phone off -- but the watch
+         * only holds a few and they are fixed-date, so only time-based rules can use them.
+         */
+        public int scheduledHour = -1;
 
         public Reminder(String id, Kind kind, boolean enabled, int intervalMinutes, String message) {
             this.id = id;
@@ -261,11 +268,42 @@ public final class ReminderEngine {
         return APP_LABEL;
     }
 
+    /**
+     * Next occurrence of a wall-clock hour, as a Calendar: today if it is still ahead, otherwise
+     * tomorrow. Pure so the rollover can be tested -- getting this wrong would schedule a reminder
+     * in the past (silently never firing) or a day late.
+     */
+    public static Calendar nextOccurrence(int hour, Calendar now) {
+        Calendar t = (Calendar) now.clone();
+        t.set(Calendar.HOUR_OF_DAY, hour);
+        t.set(Calendar.MINUTE, 0);
+        t.set(Calendar.SECOND, 0);
+        t.set(Calendar.MILLISECOND, 0);
+        if (t.getTimeInMillis() <= now.getTimeInMillis()) {
+            t.add(Calendar.DAY_OF_YEAR, 1);
+        }
+        return t;
+    }
+
     /** Parse "move", "water", "stand", "sleep", or "custom:<text>". Null when unrecognised. */
     public static Reminder parseRule(String spec) {
         if (spec == null || spec.isEmpty()) return null;
         if (spec.startsWith("custom:")) {
             return new Reminder("custom", Kind.CUSTOM, true, 120, spec.substring(7));
+        }
+        if (spec.startsWith("at:")) {
+            // "at:22:Take your medication" -> a watch event at 22:00
+            String[] parts = spec.split(":", 3);
+            if (parts.length == 3) {
+                try {
+                    Reminder r = new Reminder("at" + parts[1], Kind.CUSTOM, true, 0, parts[2]);
+                    r.scheduledHour = Integer.parseInt(parts[1]);
+                    return r;
+                } catch (NumberFormatException ignored) {
+                    return null;
+                }
+            }
+            return null;
         }
         switch (spec.toLowerCase()) {
             case "move": return new Reminder("move", Kind.MOVE, true, 60, null);

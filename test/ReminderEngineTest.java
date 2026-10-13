@@ -97,6 +97,44 @@ public class ReminderEngineTest {
                 due(rules, snap, afternoon, new HashMap<>(), 23).size());
         for (ReminderEngine.Reminder r : rules) r.enabled = true;
 
+        // ---------------------------------------------------------------- event scheduling
+        // Events are one-shot on the watch, so a daily reminder is re-armed to the NEXT occurrence.
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        now.set(2026, java.util.Calendar.OCTOBER, 13, 14, 30, 0);
+        now.set(java.util.Calendar.MILLISECOND, 0);
+
+        java.util.Calendar later = ReminderEngine.nextOccurrence(23, now);
+        assertEquals("an hour still ahead is today", 13, later.get(java.util.Calendar.DAY_OF_MONTH));
+        assertEquals("scheduled hour", 23, later.get(java.util.Calendar.HOUR_OF_DAY));
+        assertEquals("minutes zeroed", 0, later.get(java.util.Calendar.MINUTE));
+
+        java.util.Calendar past = ReminderEngine.nextOccurrence(9, now);
+        assertEquals("an hour already passed rolls to tomorrow", 14,
+                past.get(java.util.Calendar.DAY_OF_MONTH));
+        assertEquals("rolled hour still correct", 9, past.get(java.util.Calendar.HOUR_OF_DAY));
+
+        // exactly now must roll forward, or the event would be scheduled in the past and never fire
+        java.util.Calendar exactly = ReminderEngine.nextOccurrence(14, now);
+        assertEquals("the current hour rolls to tomorrow", 14,
+                exactly.get(java.util.Calendar.DAY_OF_MONTH));
+
+        // month rollover
+        java.util.Calendar eom = java.util.Calendar.getInstance();
+        eom.set(2026, java.util.Calendar.OCTOBER, 31, 23, 30, 0);
+        assertEquals("month rollover lands on Nov 1", java.util.Calendar.NOVEMBER,
+                ReminderEngine.nextOccurrence(9, eom).get(java.util.Calendar.MONTH));
+        assertEquals("month rollover day", 1,
+                ReminderEngine.nextOccurrence(9, eom).get(java.util.Calendar.DAY_OF_MONTH));
+
+        // "at:HOUR:text" parses into a scheduled rule
+        ReminderEngine.Reminder at = ReminderEngine.parseRule("at:22:Take your medication");
+        assertTrue("at: form parses", at != null);
+        assertEquals("at: sets the hour", 22, at.scheduledHour);
+        assertEquals("at: carries the text", "Take your medication", at.message);
+        assertTrue("at: with a bad hour is rejected", ReminderEngine.parseRule("at:xx:hi") == null);
+        assertTrue("interval rules have no scheduled hour",
+                ReminderEngine.parseRule("water").scheduledHour < 0);
+
         // ---------------------------------------------------------------- per-reminder replies
         ReminderEngine.Reminder mv = ReminderEngine.parseRule("move");
         assertEquals("MOVE offers three replies", 3, mv.replies.size());

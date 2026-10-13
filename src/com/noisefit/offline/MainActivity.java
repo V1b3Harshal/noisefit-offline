@@ -175,6 +175,15 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // Scheduled events stored on the watch (fire with the phone off).
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd events
+        if ("events".equals(cmd)) {
+            String sync = it.getStringExtra("sync");
+            if (sync != null) onLink(WatchLinkService::syncWatchEvents);
+            else onLink(WatchLinkService::showWatchEvents);
+            return;
+        }
+
         // Export for outside use (spreadsheet or an LLM). Nothing is uploaded by us.
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd export --es fmt csv
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd export --es fmt summary
