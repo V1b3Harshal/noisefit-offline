@@ -89,6 +89,16 @@ public class NotificationForwarder extends NotificationListenerService {
             }
             if (title.isEmpty() && text.isEmpty()) return;
 
+            // Log the OS-supplied metadata so notification filtering can be designed from real
+            // traffic rather than guessed rules. Android already classifies most notifications:
+            // CATEGORY_PROMO / CATEGORY_TRANSPORT etc, and an importance. A filter keyed on that is
+            // far more robust than a per-app blocklist.
+            WatchLinkService.log("[NotifyFwdMETA] " + pkg
+                    + " cat=" + sbn.getNotification().category
+                    + " prio=" + sbn.getNotification().priority
+                    + " chan=" + sbn.getNotification().getChannelId()
+                    + " keys=" + keyList(sbn.getNotification()));
+
             String label;
             try {
                 label = String.valueOf(getPackageManager()
@@ -135,6 +145,18 @@ public class NotificationForwarder extends NotificationListenerService {
             }
         } catch (Exception e) {
             Log.i(TAG, "[NotifyFwd] error: " + e);
+        }
+    }
+
+    /** Bundle key names as a plain list; Bundle.keySet() has no useful toString. */
+    private static String keyList(Notification n) {
+        try {
+            if (n.extras == null) return "none";
+            java.util.List<String> keys = new java.util.ArrayList<>(n.extras.keySet());
+            java.util.Collections.sort(keys);
+            return keys.toString();
+        } catch (Exception e) {
+            return "?";
         }
     }
 
