@@ -24,6 +24,7 @@ javac -encoding UTF-8 -Xlint:-options \
     src/com/noisefit/offline/NotificationFilter.java \
     src/com/noisefit/offline/Trends.java \
     src/com/noisefit/offline/Hrv.java \
+    src/com/noisefit/offline/Export.java \
     test/WearDecodeTest.java \
     test/FitnessDecodeTest.java \
     test/AppIconsTest.java \
@@ -31,7 +32,8 @@ javac -encoding UTF-8 -Xlint:-options \
     test/WatchTextTest.java \
     test/NotificationFilterTest.java \
     test/TrendsTest.java \
-    test/HrvTest.java
+    test/HrvTest.java \
+    test/ExportTest.java
 
 echo "[*] Running tests..."
 java -cp "$OUT" com.noisefit.offline.WearDecodeTest
@@ -42,3 +44,4 @@ java -cp "$OUT" com.noisefit.offline.WatchTextTest
 java -cp "$OUT" com.noisefit.offline.NotificationFilterTest
 java -cp "$OUT" com.noisefit.offline.TrendsTest
 java -cp "$OUT" com.noisefit.offline.HrvTest
+java -cp "$OUT" com.noisefit.offline.ExportTest

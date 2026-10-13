@@ -175,6 +175,25 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // Export for outside use (spreadsheet or an LLM). Nothing is uploaded by us.
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd export --es fmt csv
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd export --es fmt summary
+        if ("export".equals(cmd)) {
+            final boolean csv = "csv".equalsIgnoreCase(it.getStringExtra("fmt"));
+            final int days = 90;
+            onLink(s2 -> {
+                java.util.List<Trends.Day> d = s2.historyDays(days);
+                if (csv) {
+                    log("[*] ---- CSV (" + d.size() + " day(s)) ----");
+                    for (String line : Export.csv(d).split("\n")) log(line);
+                } else {
+                    for (String line : Export.summary(d, days).split("\n")) log(line);
+                }
+                log("[*] ---- end export ----");
+            });
+            return;
+        }
+
         // Stored health history + trends
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd history
         if ("history".equals(cmd)) {
