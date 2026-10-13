@@ -207,6 +207,42 @@ public class NoiseProtocol {
         return wear.toByteArray();
     }
 
+    // ---------------------------------------------------------------- system notifications
+
+    /** SEType for SEND_SYSTEM_NOTIFICATION (id 178). */
+    public static final int SYS_CALL = 0;
+    public static final int SYS_MISS_CALL = 1;
+    public static final int SYS_MESSAGE = 2;
+
+    /**
+     * SEND_SYSTEM_NOTIFICATION (id 178) — the watch's *system* notification path, the one calls
+     * and SMS use.
+     *
+     * <p>This lands in a different category from {@link #makeAppNotification} (id 179). Verified on
+     * hardware: id 179 renders under a fixed "Messenger" heading, while id 178 with
+     * {@link #SYS_MESSAGE} renders under a "MESSAGE" heading with a message icon. That is the
+     * presentation the watch's own reminders use.
+     *
+     * <p>{@code SENotification.system_notification(1){ type(1), phone_number(2), contacts_info(3),
+     * message_text(4) }}.
+     */
+    public static byte[] makeSystemNotification(int type, String phoneNumber, String contactsInfo,
+                                                String messageText) {
+        PbWriter sys = new PbWriter();
+        sys.writeInt32(1, type);
+        sys.writeString(2, WatchText.sanitize(phoneNumber, 32));
+        sys.writeString(3, WatchText.sanitize(contactsInfo, 50));
+        sys.writeString(4, WatchText.sanitizeText(messageText));
+
+        PbWriter notif = new PbWriter();
+        notif.writeSubMessage(1, sys.toByteArray());            // SENotification.system_notification
+
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, 178);
+        wear.writeSubMessage(13, notif.toByteArray());          // SEWear.notification
+        return wear.toByteArray();
+    }
+
     // ---------------------------------------------------------------- watch faces
 
     public static final int ID_GET_WATCH_FACE_LIST = 80;

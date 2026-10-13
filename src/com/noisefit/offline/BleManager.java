@@ -1221,6 +1221,18 @@ public class BleManager {
         sendApricotPacket(NoiseProtocol.makeFetchBattery());
     }
 
+    /**
+     * Push via the watch's system-notification path (id 178). Renders under a "MESSAGE" heading
+     * with a message icon, rather than the app path's fixed "Messenger" heading. Verified on
+     * hardware: this is the presentation the watch's own reminders use.
+     */
+    public void sendSystemNotification(int type, String phoneNumber, String contactsInfo,
+                                       String messageText) {
+        logi("[*] Push system notification -> id:178 type=" + type + " (" + messageText + ")");
+        sendApricotPacket(NoiseProtocol.makeSystemNotification(type, phoneNumber, contactsInfo,
+                messageText));
+    }
+
     /** Push an app notification: SEWear{id:179}. */
     public void sendNotification(String app, String title, String text) {
         sendNotification(app, null, title, text);

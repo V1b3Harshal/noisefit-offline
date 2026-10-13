@@ -388,6 +388,11 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         return ble.getFirmwareVersion();
     }
 
+    /** Push via the system-notification path (id 178) — the native-reminder-looking one. */
+    public void sendSystemNotification(String message) {
+        ble.sendSystemNotification(NoiseProtocol.SYS_MESSAGE, "", "Reminder", message);
+    }
+
     /** Push an app notification (SEWear id 179) over the live link. */
     public void sendNotification(String app, String title, String text) {
         sendNotification(app, null, title, text);
@@ -797,6 +802,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private long syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS;
     private boolean autoSync = true;
     private int sleepTargetHour = 23;
+    private boolean reminderViaSystemPath = true;
     private final Map<String, Long> lastFiredMs = new HashMap<>();
 
     private android.content.SharedPreferences reminderPrefs() {
@@ -846,10 +852,29 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 reminderRules, ble.getHealthSnapshot(), now, lastFiredMs, sleepTargetHour);
         for (ReminderEngine.Due d : due) {
             log("[*] Reminder [" + d.reminder.id + "] -> " + d.text);
-            sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), d.title, d.text);
+            pushReminder(d.text);
             lastFiredMs.put(d.reminder.id, now);
         }
         if (!due.isEmpty()) persistReminders();
+    }
+
+    /**
+     * Deliver a reminder. Default is the system path (id 178), which renders under a "MESSAGE"
+     * heading with a message icon instead of the app path's fixed "Messenger" heading -- the
+     * presentation the watch's own reminders use, and the one preferred on hardware.
+     */
+    private void pushReminder(String text) {
+        if (reminderViaSystemPath) {
+            sendSystemNotification(text);
+        } else {
+            sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), "Reminder", text);
+        }
+    }
+
+    /** true = id 178 (MESSAGE heading), false = id 179 (Messenger heading). */
+    public void setReminderPath(boolean systemPath) {
+        reminderViaSystemPath = systemPath;
+        log("[*] Reminder path -> " + (systemPath ? "id 178 system (MESSAGE)" : "id 179 app"));
     }
 
     public List<ReminderEngine.Reminder> reminderRules() {
@@ -875,7 +900,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         }
         String text = r.message != null ? r.message : defaultText(r);
         log("[*] Reminder TEST [" + r.id + "] -> " + text);
-        sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), "Reminder", text);
+        pushReminder(text);
     }
 
     private static String defaultText(ReminderEngine.Reminder r) {

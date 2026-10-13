@@ -207,6 +207,11 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
                 onLink(s2 -> s2.setSleepTargetHour(Integer.parseInt(sleep)));
                 return;
             }
+            final String path = it.getStringExtra("path");
+            if (path != null) {
+                onLink(s2 -> s2.setReminderPath(!"app".equalsIgnoreCase(path)));
+                return;
+            }
             final String sync = it.getStringExtra("sync");
             if (sync != null) {
                 onLink(s2 -> s2.setAutoSync(!"off".equalsIgnoreCase(sync)));
