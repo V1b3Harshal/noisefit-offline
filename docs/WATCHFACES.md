@@ -193,7 +193,44 @@ Given the watch itself answered `PREPARE_INSTALL_WATCH_FACE` with **READY**, the
 willing. The app choosing not to is the vendor's gap, not necessarily the hardware's -- which
 is precisely the kind of gap the rest of this project has been filling.
 
-## 6. Remaining unknown: the dial *payload* format
+## 5.5 RESOLVED: the dial payload is not reachable for this device
+
+Chased to the end. **Custom dial install is not achievable on this watch**, and the reason is
+structural rather than a gap we can close:
+
+1. **Every dial-upload method in the SDK is Berry-only.** The complete set in
+   `ControlBleTools` is:
+
+   ```
+   startUploadBigData                        startUploadBigDataUseSpp
+   startUploadBigDataByBerry                 startUploadDialBigDataByBerry
+   startUploadDialMultiImgBigDataByBerry
+   ```
+
+   The two that actually carry a dial are `...ByBerry`, and `startUploadBigDataByBerry`
+   explicitly refuses APRICOT (`isApricotProtocol(...)` -> `"Not supported!"` -> return).
+
+2. **The reference templates belong to a different SDK.** `assets/dial/style/{4362,OSW-802N}/`
+   are consumed by the **topstep/FitCloud** SDK (`com.topstep.fitcloud.sdk...dial`,
+   `FcDialPushInfo`, `DialDrawer`), a third vendor family bundled alongside `com.zhapp.ble`
+   (ours) and `com.crrepa.ble`. Their widget vocabulary says nothing about what an
+   `SEWatchFace`-speaking APRICOT watch expects.
+
+3. **There is no way to obtain a reference dial from the watch.** The id range is
+   80-86 (list / set / remove / prepare / report / get-config / set-config) — there is no
+   download id, so the three built-in dials cannot be pulled off for study.
+
+4. Therefore the payload format is neither documented, nor shipped, nor dumpable. Reverse
+   engineering it would require firmware we cannot obtain: OTA images are RSA-2048 verified,
+   and there is no DFU service or exposed debug port.
+
+So the install handshake answering READY is a firmware capability the vendor never used, and
+one we cannot bootstrap without a reference file.
+
+**Consequence:** the practical watch-face feature is the one already shipped — list (80),
+activate (81) and remove (82) across the three built-in dials. A custom dial is out of reach.
+
+## 6. Historical: the dial *payload* format hunt
 
 The transport is solved; what goes *inside* the container is not. The payload is the dial
 resource bundle (background, number images, function complications, style blob, JSON layout —
