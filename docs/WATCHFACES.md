@@ -174,6 +174,25 @@ At mtu 247: `dataPieceMaxPack = 16`, `dataPieceTotalByteLength = (15 * 245) + 24
 A 967 KB reference dial (`4362/template.bin`) is ~247 pieces at 3916 B each. The per-chunk pacing
 in the BLE layer dominates, so expect minutes per install — normal for this class of watch.
 
+## 5.4 Contradiction worth resolving before anyone flashes
+
+The evidence on whether the dial uploader is reachable on APRICOT is **mixed**, and this
+matters more than the payload format does:
+
+* `ControlBleTools.K0` (`startUploadBigDataByBerry`) **explicitly refuses APRICOT**:
+  `isApricotProtocol(...)` -> logs `"... Not supported!"` and returns without sending.
+* `BluetoothService.a(String, byte[])` **has an APRICOT branch** that calls
+  `ThemeManager.initUpload(...)` then `startUploadThemePiece()`, while Berry goes to
+  `startUploadThemePieceSpp()`.
+
+So the low-level uploader supports APRICOT, but the high-level entry point the app uses
+blocks it. Either the app simply never exercises dial upload on APRICOT (the entry point
+being Berry-flavoured), or the APRICOT branch in `BluetoothService` is dead code.
+
+Given the watch itself answered `PREPARE_INSTALL_WATCH_FACE` with **READY**, the firmware is
+willing. The app choosing not to is the vendor's gap, not necessarily the hardware's -- which
+is precisely the kind of gap the rest of this project has been filling.
+
 ## 6. Remaining unknown: the dial *payload* format
 
 The transport is solved; what goes *inside* the container is not. The payload is the dial
