@@ -193,8 +193,8 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
         // line breaks through the same path real notifications use.
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd mltest
         if ("mltest".equals(cmd)) {
-            onLink(s2 -> s2.sendSystemNotification(
-                    "WhatsApp\nRavi\uD83D\uDD25are you free\nfor a call"));
+            onLink(s2 -> s2.sendSystemNotification("", "WhatsApp",
+                    "Ravi\nare you free for a call"));
             return;
         }
 

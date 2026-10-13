@@ -262,6 +262,9 @@ public class NoiseProtocol {
                                                 String messageText) {
         PbWriter sys = new PbWriter();
         sys.writeInt32(1, type);
+        // NOTE: phone_number is never displayed, but the watch ECHOES it in SEND_QUICK_REPLY_MESSAGE
+        // (id 183). We therefore use it as a correlation token -- "which notification was this a
+        // reply to?" -- rather than leaving it empty.
         sys.writeString(2, WatchText.sanitize(phoneNumber, 32));
         sys.writeString(3, WatchText.sanitize(contactsInfo, 50));
         sys.writeString(4, WatchText.sanitizeText(messageText));

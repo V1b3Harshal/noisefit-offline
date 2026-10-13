@@ -58,22 +58,46 @@ public final class ReminderEngine {
      * on the reply text we offered, so it stays correct even when an LLM generated the wording.
      */
     public static ReplyAction interpret(Reminder r, String reply) {
-        if (reply == null || r == null || r.replies == null) return ReplyAction.UNKNOWN;
+        if (reply == null) return ReplyAction.UNKNOWN;
         String t = reply.trim().toLowerCase();
-        for (String option : r.replies) {
-            if (!option.trim().toLowerCase().equals(t)) continue;
-            switch (option.trim().toLowerCase()) {
-                case "done": case "drank": case "stood up": case "going to bed":
-                    return ReplyAction.DONE;
-                case "later": case "not yet":
-                    return ReplyAction.SNOOZE;
-                case "not today": case "ignore today":
-                    return ReplyAction.SKIP_TODAY;
-                default:
-                    return ReplyAction.UNKNOWN;
+        if (t.isEmpty()) return ReplyAction.UNKNOWN;
+
+        // Match the wording we offered first, so an LLM-generated option resolves exactly.
+        if (r != null && r.replies != null) {
+            for (String option : r.replies) {
+                if (option.trim().toLowerCase().equals(t)) return actionFor(option);
             }
         }
-        return ReplyAction.UNKNOWN;
+        // Then fall back to intent synonyms. The list the watch holds is global, so the reply may
+        // belong to an older option set ("Yes" while the menu now reads "Done"), and an LLM may
+        // reword things. Intent matters more than the exact label.
+        switch (t) {
+            case "yes": case "y": case "yeah": case "yep": case "ok": case "okay":
+            case "done": case "finished": case "did it": case "complete": case "completed":
+            case "drank": case "done drinking":
+                return ReplyAction.DONE;
+            case "later": case "not yet": case "snooze": case "remind me later":
+            case "in a bit": case "5 min": case "10 min":
+                return ReplyAction.SNOOZE;
+            case "no": case "n": case "nope": case "stop": case "not today":
+            case "ignore": case "ignore today": case "skip":
+                return ReplyAction.SKIP_TODAY;
+            default:
+                return ReplyAction.UNKNOWN;
+        }
+    }
+
+    private static ReplyAction actionFor(String option) {
+        switch (option.trim().toLowerCase()) {
+            case "done": case "drank": case "stood up": case "going to bed":
+                return ReplyAction.DONE;
+            case "later": case "not yet":
+                return ReplyAction.SNOOZE;
+            case "not today": case "ignore today":
+                return ReplyAction.SKIP_TODAY;
+            default:
+                return ReplyAction.UNKNOWN;
+        }
     }
 
     /** Kind of reminder; drives which rule runs and what the default text is. */

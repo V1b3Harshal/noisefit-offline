@@ -118,8 +118,22 @@ public class ReminderEngineTest {
                 ReminderEngine.interpret(mv, "Not today"));
         assertEquals("stray text -> UNKNOWN", ReminderEngine.ReplyAction.UNKNOWN,
                 ReminderEngine.interpret(mv, "banana"));
-        assertEquals("another rule's reply does not match", ReminderEngine.ReplyAction.UNKNOWN,
+        // Intent beats label: the watch's reply list is GLOBAL, so the reply can belong to an
+        // older option set, and an LLM may reword it. "Drank" is still an affirmation.
+        assertEquals("cross-rule affirmation -> DONE", ReminderEngine.ReplyAction.DONE,
                 ReminderEngine.interpret(mv, "Drank"));
+        assertEquals("plain yes -> DONE", ReminderEngine.ReplyAction.DONE,
+                ReminderEngine.interpret(mv, "Yes"));
+        assertEquals("yep -> DONE", ReminderEngine.ReplyAction.DONE,
+                ReminderEngine.interpret(mv, "yep"));
+        assertEquals("ok -> DONE", ReminderEngine.ReplyAction.DONE,
+                ReminderEngine.interpret(mv, "OK"));
+        assertEquals("no -> SKIP_TODAY", ReminderEngine.ReplyAction.SKIP_TODAY,
+                ReminderEngine.interpret(mv, "no"));
+        assertEquals("snooze -> SNOOZE", ReminderEngine.ReplyAction.SNOOZE,
+                ReminderEngine.interpret(mv, "snooze"));
+        assertEquals("empty reply is not DONE", ReminderEngine.ReplyAction.UNKNOWN,
+                ReminderEngine.interpret(mv, "   "));
         assertEquals("null reply is safe", ReminderEngine.ReplyAction.UNKNOWN,
                 ReminderEngine.interpret(mv, null));
 

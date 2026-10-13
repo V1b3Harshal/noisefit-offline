@@ -402,9 +402,13 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         return ble.getFirmwareVersion();
     }
 
-    /** Push via the system-notification path (id 178) — the native-reminder-looking one. */
-    public void sendSystemNotification(String message) {
-        ble.sendSystemNotification(NoiseProtocol.SYS_MESSAGE, "", "Reminder", message);
+    /**
+     * Push via the system-notification path (id 178).
+     *
+     * @param correlation token the watch will echo back in a reply, so we know what was answered
+     */
+    public void sendSystemNotification(String correlation, String label, String message) {
+        ble.sendSystemNotification(NoiseProtocol.SYS_MESSAGE, correlation, label, message);
     }
 
     /** Push an app notification (SEWear id 179) over the live link. */
@@ -899,7 +903,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         // Must go out on the SYSTEM path (id 178): that is the only category that shows the watch's
         // reply affordance. Reminders sent via id 179 get no reply icon at all, which silently made
         // the per-reminder replies unreachable.
-        sendSystemNotification(text);
+        sendSystemNotification(r != null ? r.id : "", "Reminder", text);
     }
 
     /** Whether forwarded app notifications should use the system path too. Default: yes. */
@@ -915,6 +919,15 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     }
 
     /** true = id 178 (MESSAGE heading), false = id 179 (Messenger heading). */
+    /** Find a rule by the correlation token we sent with its notification. */
+    private ReminderEngine.Reminder reminderById(String id) {
+        if (id == null || id.isEmpty() || reminderRules == null) return null;
+        for (ReminderEngine.Reminder r : reminderRules) {
+            if (r.id.equals(id)) return r;
+        }
+        return null;
+    }
+
     /** Push the canned replies and report what the watch holds. */
     public void pushQuickReplies() {
         ble.setQuickReplies(ReminderEngine.messagingReplies());
@@ -1074,7 +1087,10 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     @Override
     public void onQuickReply(String phoneNumber, String text) {
         // A reply to one of OUR reminders: act on it rather than feeding a notification.
-        ReminderEngine.Reminder r = pendingReminder;
+        // Prefer the correlation token, which identifies the rule exactly; fall back to whichever
+        // reminder we pushed most recently.
+        ReminderEngine.Reminder r = reminderById(phoneNumber);
+        if (r == null) r = pendingReminder;
         if (r != null) {
             ReminderEngine.ReplyAction action = ReminderEngine.interpret(r, text);
             log("[*] Reminder reply [" + r.id + "] \"" + text + "\" -> " + action);
