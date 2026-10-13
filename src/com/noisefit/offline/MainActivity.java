@@ -209,7 +209,11 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             }
             final String path = it.getStringExtra("path");
             if (path != null) {
-                onLink(s2 -> s2.setReminderPath(!"app".equalsIgnoreCase(path)));
+                final boolean sys = !"app".equalsIgnoreCase(path);
+                onLink(s2 -> {
+                    s2.setReminderPath(sys);
+                    s2.setNotificationPath(sys);
+                });
                 return;
             }
             final String sync = it.getStringExtra("sync");

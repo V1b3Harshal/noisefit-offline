@@ -88,6 +88,19 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     }
 
     /**
+     * Push via the system-notification path (id 178). The watch renders this as
+     * {@code contactsInfo + ": " + messageText} under a "MESSAGE" heading with a message icon --
+     * so {@code contactsInfo} is effectively a free label field, which the app path (179) does
+     * not provide.
+     */
+    public static boolean pushSystemNotification(String contactsInfo, String messageText) {
+        WatchLinkService s = instance;
+        if (s == null || s.ble == null) return false;
+        s.ble.sendSystemNotification(NoiseProtocol.SYS_MESSAGE, "", contactsInfo, messageText);
+        return true;
+    }
+
+    /**
      * Push a notification, choosing the firmware icon via {@code appToken} and carrying a
      * human-readable {@code pageName}. See {@link AppIcons} for why the token matters.
      */
@@ -869,6 +882,18 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         } else {
             sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), "Reminder", text);
         }
+    }
+
+    /** Whether forwarded app notifications should use the system path too. Default: yes. */
+    private static volatile boolean notifyViaSystemPath = true;
+
+    public static boolean useSystemNotificationPath() {
+        return notifyViaSystemPath;
+    }
+
+    public void setNotificationPath(boolean systemPath) {
+        notifyViaSystemPath = systemPath;
+        log("[*] Notification path -> " + (systemPath ? "id 178 system (MESSAGE)" : "id 179 app"));
     }
 
     /** true = id 178 (MESSAGE heading), false = id 179 (Messenger heading). */

@@ -72,10 +72,6 @@ public class NotificationForwarder extends NotificationListenerService {
             } catch (Exception e) {
                 label = pkg;
             }
-            // The watch renders a fixed "Messenger" heading and one generic icon for every app --
-            // verified on hardware: it ignores app_name entirely and substitutes its own category
-            // label, so nothing we send can identify the source app that way. The app name
-            // therefore has to travel INSIDE the title, or the user cannot tell apps apart.
             String token = AppIcons.tokenFor(pkg, label);
 
             String signature = label + "\u0000" + title + "\u0000" + text;
@@ -86,17 +82,29 @@ public class NotificationForwarder extends NotificationListenerService {
             lastSignature = signature;
             lastSignatureMs = now;
 
-            // "Ravi: are you free?" -> "WhatsApp: Ravi: are you free?"
-            if (!label.isEmpty() && !title.startsWith(label)) {
-                title = title.isEmpty() ? label : label + ": " + title;
-            }
-            if (title.length() > MAX_TITLE) title = title.substring(0, MAX_TITLE);
-            if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT);
-
-            WatchLinkService.log("[NotifyFwd] " + label + " [" + token + "] • " + title
-                    + " • " + text);
-            if (!WatchLinkService.pushNotification(token, label, title, text)) {
-                WatchLinkService.log("[!] [NotifyFwd] watch link not up — dropped notification");
+            if (WatchLinkService.useSystemNotificationPath()) {
+                // id 178 renders "contactsInfo: messageText" and gives us a real label field, so the
+                // app name goes there rather than being jammed into the title. The watch supplies
+                // its own fixed "MESSAGE" heading on this path.
+                String body = title.isEmpty() ? text : title + ": " + text;
+                if (body.length() > MAX_TEXT) body = body.substring(0, MAX_TEXT);
+                WatchLinkService.log("[NotifyFwd] " + label + " -> " + body);
+                if (!WatchLinkService.pushSystemNotification(label, body)) {
+                    WatchLinkService.log("[!] [NotifyFwd] watch link not up — dropped notification");
+                }
+            } else {
+                // id 179 path: its heading is a fixed "Messenger" and app_name is ignored for
+                // display, so the app name has to travel INSIDE the title to identify the source.
+                if (!label.isEmpty() && !title.startsWith(label)) {
+                    title = title.isEmpty() ? label : label + ": " + title;
+                }
+                if (title.length() > MAX_TITLE) title = title.substring(0, MAX_TITLE);
+                if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT);
+                WatchLinkService.log("[NotifyFwd] " + label + " [" + token + "] • " + title
+                        + " • " + text);
+                if (!WatchLinkService.pushNotification(token, label, title, text)) {
+                    WatchLinkService.log("[!] [NotifyFwd] watch link not up — dropped notification");
+                }
             }
         } catch (Exception e) {
             Log.i(TAG, "[NotifyFwd] error: " + e);
