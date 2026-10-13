@@ -896,7 +896,10 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 ble.setQuickReplies(r.replies);
             }
         }
-        sendNotification(ReminderEngine.appToken(), ReminderEngine.appLabel(), "Reminder", text);
+        // Must go out on the SYSTEM path (id 178): that is the only category that shows the watch's
+        // reply affordance. Reminders sent via id 179 get no reply icon at all, which silently made
+        // the per-reminder replies unreachable.
+        sendSystemNotification(text);
     }
 
     /** Whether forwarded app notifications should use the system path too. Default: yes. */
