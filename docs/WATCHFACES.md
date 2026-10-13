@@ -129,11 +129,67 @@ Every widget in the bundled templates is `"textbox"`.
 * Unlike firmware there is no evident signature gate, and installs are repeatable — this is
   the reversible path.
 
-## 5. Next steps
+## 5. Transport and container (found)
 
-1. Capture a **transfer**: the transport for the dial file after the `83` handshake is the one
-   unknown. Check whether it rides `SELargeFile` like OTA/sound, or the C1/C2 chunk protocol.
-2. Work out the **container** we must emit, using `4362/template.bin` as a reference and the
-   `OSW-802N` JSON as the readable equivalent. Determine which the watch wants.
-3. Build a minimal dial: one background image plus one `textbox` bound to `time_hour24`.
-4. Install it, read the `84` result, iterate.
+Both are now known, from `com/zhapp/ble/manager/ThemeManager` — the piece-wise uploader used for
+`watch` (dial), `lto`, contact avatar and eSIM uploads.
+
+### 5.1 Container
+
+`ThemeManager.initUpload(type, payload)` builds:
+
+```
+offset  size  field
+     0     1  constant 0
+     1     1  type: 16 = "watch" (a dial). Others: 1 = "lto", 2 = contact avatar,
+                3 = eSIM bigdata, otherwise 32
+     2    16  zero bytes
+    18     4  payload length, uint32 LITTLE-ENDIAN
+    22     N  payload
+  22+N     4  CRC32 over (header + payload)
+```
+
+So a dial container is `00 10 <16 zero bytes> <len32 LE> <payload> <crc32>`.
+
+### 5.2 Piece framing
+
+```java
+onePackMaxDataLength = mtu - 6;                  // first piece carries a 6-byte header
+dataPieceMaxPack     = 4000 / mtu;               // writes per "piece"
+dataPieceTotalByteLength = ((dataPieceMaxPack - 1) * (mtu - 2)) + (mtu - 6);
+dataPackTotalPieceLength = ceil(dataByteLength / dataPieceTotalByteLength);
+```
+
+Per-piece headers (`BluetoothService.sendThemePiece`):
+
+```
+piece 1 : [1, 0, totalPiecesLo, totalPiecesHi, idxLo, idxHi] + data      // 6-byte header
+piece N : [flags, 0] + data                                             // 2-byte header
+```
+
+At mtu 247: `dataPieceMaxPack = 16`, `dataPieceTotalByteLength = (15 * 245) + 241 = 3916`.
+
+### 5.3 Cost
+
+A 967 KB reference dial (`4362/template.bin`) is ~247 pieces at 3916 B each. The per-chunk pacing
+in the BLE layer dominates, so expect minutes per install — normal for this class of watch.
+
+## 6. Remaining unknown: the dial *payload* format
+
+The transport is solved; what goes *inside* the container is not. The payload is the dial
+resource bundle (background, number images, function complications, style blob, JSON layout —
+see §3). Two candidate forms ship in the APK:
+
+* `OSW-802N/template*.json` — readable widget list + `style*.png`
+* `4362/template.bin` — compiled resource table + packed image data
+
+Which one this watch accepts is untested. Guessing costs a multi-minute transfer per attempt,
+so establish it before flashing anything.
+
+## 7. Next steps
+
+1. Determine the dial payload format for this device (which template family applies).
+2. Build a **minimal** dial — one small background plus one `textbox` bound to `time_hour24` —
+   so the container stays small and a test install is quick rather than a 247-piece transfer.
+3. `83` prepare with its exact size, stream the container, read the `84` result.
+4. Only on `INSTALL_SUCCESS`, send `81` to activate. Keep `82` ready to remove.
