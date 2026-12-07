@@ -12,8 +12,8 @@ android {
         applicationId = "com.noisefit.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.2.1"
     }
 
     // Reuse the repo's debug key so upgrading over the classic build keeps the stored pair key
