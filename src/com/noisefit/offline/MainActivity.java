@@ -44,8 +44,11 @@ import java.util.function.Consumer;
  */
 public class MainActivity extends Activity implements WatchLinkService.UiListener {
 
-    /** Default watch MAC for the lab's Curve unit; the scan list works for any watch. */
-    public static final String DEFAULT_WATCH_MAC = "AA:BB:CC:DD:EE:FF";
+    /**
+     * Optional one-tap target from {@code watch.mac=...} in local.properties. Empty in a public
+     * clone; scan and tap a nearby watch instead, after which the last MAC is remembered.
+     */
+    public static final String DEFAULT_WATCH_MAC = BuildConfig.DEFAULT_WATCH_MAC;
 
     private final List<BluetoothDevice> deviceList = new ArrayList<>();
     private final List<String> deviceDisplayList = new ArrayList<>();
@@ -328,6 +331,14 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
             return;
         }
 
+        // Test an incoming call on the watch's call screen (id 178, type CALL)
+        //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd call --es name "Ravi"
+        if ("call".equals(cmd)) {
+            final String name = fallback(it.getStringExtra("name"), "Test Caller");
+            onLink(s2 -> s2.sendIncomingCall(name));
+            return;
+        }
+
         // Stage-0 OTA recon. This is the PREPARE_OTA handshake only -- no transfer, no flash
         // write. It answers whether the ROM/RES update split exists on this hardware:
         //   adb shell am start -n com.noisefit.offline/.MainActivity --es cmd otaprobe --es type res
@@ -425,7 +436,7 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
         }
         switch (type) {
             case "connect":
-                s.connectByMac(DEFAULT_WATCH_MAC);
+                s.connectSaved();
                 break;
             case "scan":
                 s.startScan();
@@ -593,8 +604,8 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
 
         Button btnDirect = createButton("🔗 Connect Curve", "#00E5FF");
         btnDirect.setOnClickListener(v -> {
-            log("[*] Direct connect to target watch " + DEFAULT_WATCH_MAC + "...");
-            onLink(s -> s.connectByMac(DEFAULT_WATCH_MAC));
+            log("[*] Connecting to the saved watch...");
+            onLink(WatchLinkService::connectSaved);
         });
         scanBar.addView(btnDirect, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -676,8 +687,8 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
 
         Button btnReconnect = createButton("🔌 Reconnect", "#E040FB");
         btnReconnect.setOnClickListener(v -> {
-            log("[*] Reconnecting to target watch...");
-            onLink(s -> s.connectByMac(DEFAULT_WATCH_MAC));
+            log("[*] Reconnecting to the saved watch...");
+            onLink(WatchLinkService::connectSaved);
         });
         actionRow2.addView(btnReconnect, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -691,17 +702,22 @@ public class MainActivity extends Activity implements WatchLinkService.UiListene
         actionRow2.addView(btnAutoReconnect, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.1f));
 
         Button btnRemoveBond = createButton("🧹 Remove Bond", "#00B0FF");
-        btnRemoveBond.setOnClickListener(v -> {
+        btnRemoveBond.setOnClickListener(v -> onLink(s -> {
+            String mac = s.savedMac();
+            if (mac.isEmpty()) {
+                log("[!] No saved watch — scan and tap a device first");
+                return;
+            }
             try {
                 java.lang.reflect.Method m = BluetoothDevice.class.getMethod("removeBond");
                 BluetoothDevice d = android.bluetooth.BluetoothAdapter.getDefaultAdapter()
-                        .getRemoteDevice(DEFAULT_WATCH_MAC);
+                        .getRemoteDevice(mac);
                 Object r = m.invoke(d);
                 log("[*] removeBond -> " + r);
             } catch (Exception e) {
                 log("[!] removeBond failed: " + e);
             }
-        });
+        }));
         actionRow2.addView(btnRemoveBond, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         root.addView(actionRow2);

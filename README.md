@@ -7,10 +7,10 @@ A clean-room companion app for Noise smartwatches, written against the reverse-e
 account, no cloud**. The only network use is a direct, keyless Open-Meteo lookup for the
 weather tile; nothing is sent anywhere else and no telemetry or account exists.
 
-- **Package:** `com.noisefit.offline` — **Version:** 1.2.0
+- **Package:** `com.noisefit.offline` — **Version:** 1.2.1
 - **Footprint:** ~8.6 MB debug APK with the Jetpack Compose UI; the protocol/service core is
   still dependency-free Java (the old 81 KB pure-View build is kept as `build_apk_legacy.sh`).
-- **Verified hardware:** NoiseFit Curve Calling_ABCD, firmware 1.1.2, deviceType 30049
+- **Verified hardware:** NoiseFit Curve Calling, firmware 1.1.2, deviceType 30049
 
 ---
 
@@ -47,7 +47,7 @@ need two varint bytes (`08 AC 02` = 300), so they must be varint-decoded, never 
 | Feature | Ids | Status |
 |---|---|---|
 | Pairing from factory reset | 0 → 16 → 17 → 18 → 48 | ✅ QR screen cleared, watch bound, re-verified after restart |
-| Bind state, identity & firmware read | 17 echo | ✅ `SUCCESS`, `device_number=30049`, `serial=100000`, `fw=1.1.2` |
+| Bind state, identity & firmware read | 17 echo | ✅ `SUCCESS`, `device_number=30049`, `serial=<serial>`, `fw=1.1.2` |
 | Time sync | 48 | ✅ acked (`err=0`); sent on connect and periodically, with a UTC timestamp + zigzag `sint32` timezone offset |
 | Device info / battery | 32 / 33 | ✅ acked |
 | Find watch (vibrate) | 161 | ✅ acked |
@@ -59,7 +59,7 @@ need two varint bytes (`08 AC 02` = 300), so they must be varint-decoded, never 
 | Music state push | 195 | ✅ acked |
 | Watch-face list / activate | 80 / 81 | ✅ 3 dials listed, switch applied (`SUCCESS` / `USED_NOW`) |
 | Reminders (move / water / stand / wind-down) | 179 / 212 | ✅ phone-side rules, wind-down also scheduled on the watch |
-| Auto-reconnect after BLE drop | — | ✅ survives status-133 drops |
+| Auto-reconnect after BLE drop | — | ✅ survives status-133 drops; saved MAC auto-connects after app update / process restart |
 
 Known limitations are listed in §6.
 
@@ -68,17 +68,25 @@ Known limitations are listed in §6.
 ## 3. Build (Gradle + Compose)
 
 ```bash
-cd ~/re_lab/offline_noisefit
+git clone https://github.com/V1b3Harshal/noisefit-offline.git
+cd noisefit-offline
 ./build_apk.sh          # wrapper around ./gradlew assembleDebug + versioned copy
 # or directly
 ./gradlew assembleDebug
 ```
 
-`gradle.properties` pins `org.gradle.java.home` to JDK 17: Kotlin 2.1's compiler cannot parse
-the JDK 27 version string on this machine. The first build needs network for the Compose
-dependencies; after that the Gradle cache is enough. `build_apk_legacy.sh` is the old
-aapt2/javac/d8 pipeline and cannot compile the Kotlin UI — it is kept for protocol-only
-experiments.
+`local.properties` must point at your Android SDK (`sdk.dir=...`). `gradle.properties` pins
+`org.gradle.java.home` to JDK 17 because Kotlin 2.1's compiler cannot parse the JDK 27 version
+string; change that path if your JDK 17 lives elsewhere. The first build needs network for the
+Compose dependencies; after that the Gradle cache is enough.
+
+**Optional one-tap watch:** add `watch.mac=AA:BB:CC:DD:EE:FF` to `local.properties` to give the
+classic console's *Connect Curve* button a default. It is deliberately gitignored; a public
+clone has no real device address. The Compose app can always scan and tap a watch instead, and
+remembers the last one.
+
+`build_apk_legacy.sh` is the old aapt2/javac/d8 pipeline and cannot compile the Kotlin UI — it is
+kept for protocol-only experiments.
 
 ## 4. Test
 
@@ -95,7 +103,7 @@ deliberately avoid Android APIs so they can be exercised on the host.
 ```bash
 ./deploy_adb.sh                                   # install + launch + stream logcat
 # or manually
-adb install -r -g NoiseFit_Offline_v1.2.0.apk
+adb install -r -g NoiseFit_Offline_v1.2.1.apk
 adb shell am start -n com.noisefit.offline/.CompanionActivity   # Compose UI
 ```
 
@@ -151,8 +159,9 @@ The launcher is `CompanionActivity`, a Material 3 shell with four tabs:
 3. **Device** — connect/disconnect, nearby scan, pair key + APRICOT bind, find watch, device
    info, watch-dial list with activate, reminder toggles (move / water / stand / wind-down)
    with hour stepper and per-rule test, ring-my-phone, and the watch's scheduled alarms.
-4. **Settings** — auto-reconnect, auto health sync, editable daily goals (steps / sleep /
-   standing), notification access status, a forwarding master switch, delivery path
+4. **Settings** — auto-reconnect, auto health sync, background/battery-optimization status,
+   editable daily goals (steps / sleep / standing), notification access status, a forwarding
+   master switch, delivery path
    (system-with-replies vs app), notification filters (promotions / social / ongoing / group /
    low priority), quick-reply list, a reset panel (sync watch time, clear watch alarms and
    replies, erase all phone data), opt-in debug logging, the log view, and a button that opens
@@ -213,5 +222,13 @@ build_apk.sh                 Gradle wrapper build; build_apk_legacy.sh is the ol
 docs/SEFUNCTION_ID_MAP.md    325 SEFunctionId values extracted from the official SDK
 ```
 
-Evidence for the protocol work (captures, SDK extracts, session reports) lives in the parent
-lab: `~/re_lab/evidence/` and `~/re_lab/decomp/`.
+Unit-test vectors use generic watch addresses, device names, serials and pair keys. Local
+screenshots and the optional `watch.mac` default are gitignored, so a public clone carries no
+device identifiers.
+
+## 8. Status
+
+Current build: **v1.2.1** (`versionCode 4`). Working on hardware: pairing, time sync, health
+archive, notifications with replies, weather, watch-face switching, reminders, music control,
+find watch/phone, incoming-call screen, automatic reconnect after process restarts, and
+background battery-optimization guidance in Settings. Known firmware limits are in §6.

@@ -108,6 +108,8 @@ public class BleManager {
         void onFindPhone(int mode);
         /** Watch sent SEND_QUICK_REPLY_MESSAGE (id 183) — a canned reply the user tapped. */
         void onQuickReply(String phoneNumber, String text);
+        /** Watch sent SEND_CALL_STATE (id 180): 0 answer, 1 hang up, 2 mute. */
+        void onCallAction(int state);
         /** A full archive sync finished; the snapshot holds the merged result. */
         void onHealthSyncComplete(HealthSnapshot snapshot);
         /** A scheduled event on the watch fired; time to re-arm the next occurrence. */
@@ -149,12 +151,15 @@ public class BleManager {
     /** Companion identity persisted across restarts (bind key + user id). */
     private static final String PREFS = "noisefit_offline";
     private static final String PREF_BIND_KEY = "bind_key";
+    private static final String PREF_LAST_MAC = "last_mac";
     private final android.content.SharedPreferences prefs;
 
     /** Auto-reconnect after an unexpected drop (not after a user-initiated disconnect). */
     private boolean autoReconnect = true;
     private int reconnectAttempts = 0;
     private BluetoothDevice lastDevice;
+    /** True only until the next explicit connect; keeps a manual disconnect from bouncing back. */
+    private boolean userDisconnected = false;
 
     private final Inbound[] inbound = new Inbound[6];
 
@@ -260,6 +265,20 @@ public class BleManager {
         return autoReconnect;
     }
 
+    /** Last watch this app connected to, so a fresh process can reconnect without the UI. */
+    public String getLastMac() {
+        return prefs.getString(PREF_LAST_MAC, null);
+    }
+
+    public void clearLastMac() {
+        prefs.edit().remove(PREF_LAST_MAC).apply();
+    }
+
+    /** A user-initiated disconnect must stay disconnected until they press connect again. */
+    public boolean isUserDisconnected() {
+        return userDisconnected;
+    }
+
     private void logi(String msg) {
         if (!Diagnostics.enabled()) return;      // opt-in only: no logcat, no UI ring, no work
         Log.i(TAG, msg);
@@ -343,7 +362,9 @@ public class BleManager {
         stopScan();
         teardownGatt();
         lastDevice = device;
+        userDisconnected = false;
         reconnectAttempts = 0;
+        prefs.edit().putString(PREF_LAST_MAC, device.getAddress()).apply();
         logi("[*] Connecting to " + device.getAddress() + " (" + device.getName() + ")");
         updateState(STATE_CONNECTING, "Connecting...");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -356,6 +377,7 @@ public class BleManager {
     /** User-initiated disconnect: also disables the auto-reconnect for this drop. */
     public void disconnect() {
         reconnectAttempts = MAX_RECONNECT_ATTEMPTS;
+        userDisconnected = true;
         teardownGatt();
         updateState(STATE_DISCONNECTED, "Disconnected");
     }
@@ -735,6 +757,15 @@ public class BleManager {
                 // are one-shot, this is the cue to re-arm the next occurrence.
                 logi("[*] Watch reports a reminder event fired (id:765)");
                 mainHandler.post(() -> listener.onWatchEventFired());
+                break;
+            }
+            case 180: {
+                // SEND_CALL_STATE: the user pressed answer / decline / mute on the watch's call
+                // screen. This id is bidirectional; the app->watch copy just updates the screen.
+                byte[] nf = Wear.rawField(payload, 13);
+                int state = nf == null ? -1 : varintField(nf, 4);
+                logi("[*] Watch call action (id:180) state=" + state);
+                if (state >= 0) mainHandler.post(() -> listener.onCallAction(state));
                 break;
             }
             case 181: {

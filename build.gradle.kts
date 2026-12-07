@@ -1,7 +1,16 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application") version "8.9.2"
     id("org.jetbrains.kotlin.android") version "2.1.21"
     id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
+}
+
+// Optional local default for the classic console's one-tap connect. Kept out of git so a public
+// clone never carries a real watch address; `watch.mac=` in local.properties enables it.
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -14,6 +23,11 @@ android {
         targetSdk = 35
         versionCode = 4
         versionName = "1.2.1"
+        buildConfigField(
+            "String",
+            "DEFAULT_WATCH_MAC",
+            "\"${localProps.getProperty("watch.mac", "")}\"",
+        )
     }
 
     // Reuse the repo's debug key so upgrading over the classic build keeps the stored pair key
@@ -38,6 +52,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

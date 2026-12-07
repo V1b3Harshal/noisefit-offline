@@ -78,7 +78,7 @@ public class WearDecodeTest {
         // Bind check must carry the QR key and device_verify=false.
         String bindCheck = NoiseProtocol.toHexString(NoiseProtocol.makeRawSEWearBind("123456"));
         assertTrue("bind check is id 17", bindCheck.startsWith("0811"));
-        assertTrue("bind check embeds the QR key", bindCheck.contains("343639303430"));
+        assertTrue("bind check embeds the QR key", bindCheck.contains("313233343536"));
 
         // Time sync is a valid SEWear with id 48 and a sane epoch.
         byte[] timeSync = NoiseProtocol.makeApricotTimeSync();
@@ -115,18 +115,18 @@ public class WearDecodeTest {
                 Wear.musicControl(hex("08C301A00600")));
 
         // ---------------------------------------------------------------- bind echo
-        byte[] echo = bindEcho("123456", "30049", "aa:bb:cc:dd:ee:ff", "100000", "1.1.2",
-                "NoiseFit Curve_ABCD");
+        byte[] echo = bindEcho("123456", "30049", "aa:bb:cc:dd:ee:ff", "SERIAL", "1.1.2",
+                "NoiseFit Curve");
         assertEquals("bind echo id", 17, Wear.messageId(echo));
         assertEquals("bind echo verdict SUCCESS", Wear.BIND_OK, Wear.bindCheckResult(echo));
         String identity = Wear.bindIdentity(echo);
-        assertTrue("identity carries the device name", identity.contains("NoiseFit Curve_ABCD"));
+        assertTrue("identity carries the device name", identity.contains("NoiseFit Curve"));
         assertTrue("identity carries firmware", identity.contains("1.1.2"));
         assertTrue("identity carries device number", identity.contains("30049"));
         assertTrue("described envelope names the id", Wear.describe(echo).contains("BINDING_CHECK"));
 
-        byte[] failed = bindEcho("000000", "30049", "aa:bb:cc:dd:ee:ff", "100000", "1.1.2",
-                "NoiseFit Curve_ABCD", Wear.BIND_VERIFICATION_FAILED);
+        byte[] failed = bindEcho("000000", "30049", "aa:bb:cc:dd:ee:ff", "SERIAL", "1.1.2",
+                "NoiseFit Curve", Wear.BIND_VERIFICATION_FAILED);
         assertEquals("wrong key reports VERIFICATION_FAILED",
                 Wear.BIND_VERIFICATION_FAILED, Wear.bindCheckResult(failed));
         assertEquals("verdict naming", "VERIFICATION_FAILED",

@@ -133,6 +133,12 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         if (s != null) s.pushCurrentMusic(false);
     }
 
+    /** Show an incoming call on the watch's call screen. */
+    public static void incomingCall(String caller) {
+        WatchLinkService s = instance;
+        if (s != null) s.sendIncomingCall(caller);
+    }
+
     /** UI callbacks; the activity registers while it is alive. */
     public interface UiListener {
         void onServiceLog(String line);
@@ -160,6 +166,8 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private String deviceLabel = null;
 
     private long lastMusicPushMs = 0;
+    /** Content of the last id-195 push, so duplicate media callbacks do not hit the link. */
+    private String lastMusicSignature = "";
     /**
      * Album art is OFF by default. Verified on hardware: the watch accepts {@code icon_img} (the
      * transfer is ACKed) but renders nothing, which is why the vendor app never sets the field.
@@ -214,9 +222,24 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 if (mac != null && !mac.isEmpty() && ble.getConnectionState() == BleManager.STATE_DISCONNECTED) {
                     ble.connectByMac(mac);
                 }
+                return START_STICKY;
             }
         }
+        // A bare start (app launch, START_STICKY restart after the process was killed, or an
+        // app update that replaced the APK) must restore the link. Without this the service
+        // came up disconnected and stayed that way until the user tapped Connect.
+        autoConnectIfIdle();
         return START_STICKY;
+    }
+
+    /** Reconnect to the last watch when the service starts and nobody asked to stay offline. */
+    private void autoConnectIfIdle() {
+        if (!ble.isAutoReconnect() || ble.isUserDisconnected()) return;
+        if (ble.getConnectionState() != BleManager.STATE_DISCONNECTED) return;
+        String mac = savedMac();
+        if (mac.isEmpty()) return;
+        log("[*] Auto-connect to saved watch " + mac);
+        ble.connectByMac(mac);
     }
 
     @Override
@@ -252,6 +275,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         }
         mainHandler.removeCallbacks(reminderTick);
         mainHandler.removeCallbacks(syncTick);
+        mainHandler.removeCallbacks(findWatchPulse);
         weatherExecutor.shutdownNow();
         stopFindPhone();
         if (ble != null) ble.disconnect();
@@ -302,7 +326,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     }
 
     private Notification buildNotification() {
-        Intent open = new Intent(this, MainActivity.class);
+        Intent open = new Intent(this, CompanionActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -473,6 +497,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         log("[*] Erasing phone data...");
         disconnect();
         ble.clearBindKey();
+        ble.clearLastMac();
         ble.resetCachedData();
         history().clear();
         getSharedPreferences(GOAL_PREFS, MODE_PRIVATE).edit().clear().apply();
@@ -562,6 +587,23 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         ble.connectByMac(mac);
     }
 
+    /** Last connected MAC, falling back to the local.properties default (may be empty). */
+    public String savedMac() {
+        String mac = ble.getLastMac();
+        if (mac == null || mac.isEmpty()) mac = MainActivity.DEFAULT_WATCH_MAC;
+        return mac == null ? "" : mac;
+    }
+
+    /** Connect to the last watch, or to the local.properties default when one is configured. */
+    public void connectSaved() {
+        String mac = savedMac();
+        if (mac.isEmpty()) {
+            log("[!] No saved watch yet — scan and tap a nearby device");
+            return;
+        }
+        connectByMac(mac);
+    }
+
     public void startScan() {
         ble.startScan();
     }
@@ -600,8 +642,31 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         ble.fetchBattery();
     }
 
+    private static final int FIND_WATCH_PULSES = 10;
+    private static final long FIND_WATCH_PULSE_MS = 1500;
+    private int findWatchPulsesLeft;
+    private final Runnable findWatchPulse = new Runnable() {
+        @Override
+        public void run() {
+            if (findWatchPulsesLeft <= 0 || ble == null) return;
+            ble.findWatch();
+            findWatchPulsesLeft--;
+            if (findWatchPulsesLeft > 0) mainHandler.postDelayed(this, FIND_WATCH_PULSE_MS);
+        }
+    };
+
+    /**
+     * Vibrate the watch repeatedly for ~15s so it is findable.
+     *
+     * <p>This firmware has no audible find-watch command: GET/SET_FIND_WEAR_SETTINGS (501/502)
+     * return NOT_SUPPORT, and enabling the notification ring mode (496) does not make BLE
+     * notifications or a fake call sound either. One id 161 pulse is short and easy to miss, so
+     * repeat it instead of pretending there is a speaker path.
+     */
     public void findWatch() {
-        ble.findWatch();
+        findWatchPulsesLeft = FIND_WATCH_PULSES;
+        mainHandler.removeCallbacks(findWatchPulse);
+        findWatchPulse.run();
     }
 
     /** Fetch a fresh forecast (or reuse a recent one) and push it: SEWear{id:129}. */
@@ -738,6 +803,66 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         }
     }
 
+    // ---------------- music state for the app's own panel ----------------
+
+    /**
+     * Last player state read from the phone, mirrored for the Compose UI. The watch gets the same
+     * values over id 195; this copy exists because reading MediaSessionManager on every recompose
+     * would be wasteful and can fail when notification access is off.
+     */
+    private volatile String uiMusicTitle = "";
+    private volatile String uiMusicArtist = "";
+    private volatile String uiMusicPlayer = "";
+    private volatile boolean uiMusicPlaying = false;
+    private volatile boolean uiMusicAvailable = false;
+    private volatile int uiMusicVolume = 0;
+    private volatile int uiMusicMaxVolume = 0;
+
+    public String musicTitle() { return uiMusicTitle; }
+    public String musicArtist() { return uiMusicArtist; }
+    public String musicPlayer() { return uiMusicPlayer; }
+    public boolean musicPlaying() { return uiMusicPlaying; }
+    public boolean musicAvailable() { return uiMusicAvailable; }
+    public int musicVolume() { return uiMusicVolume; }
+    public int musicMaxVolume() { return uiMusicMaxVolume; }
+
+    /** Apply one of {@code Wear.CTRL_*} from the app's panel, the same as the watch's buttons. */
+    public void musicControl(int cmd) {
+        applyMusicControl(cmd);
+    }
+
+    /**
+     * The watch sent SEND_CALL_STATE (id 180) after the user answered, declined or muted a call on
+     * its screen. Android allows this without being the default dialer via ANSWER_PHONE_CALLS.
+     */
+    public void onCallAction(int state) {
+        android.telecom.TelecomManager tm =
+                (android.telecom.TelecomManager) getSystemService(TELECOM_SERVICE);
+        try {
+            if (state == 0) {
+                if (tm != null) tm.acceptRingingCall();
+                log("[*] Call answered from the watch");
+            } else if (state == 1) {
+                if (tm != null) tm.endCall();
+                log("[*] Call declined from the watch");
+            } else if (state == 2) {
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (am != null) am.adjustStreamVolume(AudioManager.STREAM_RING,
+                        AudioManager.ADJUST_MUTE, 0);
+                log("[*] Ringer muted from the watch");
+            }
+        } catch (SecurityException e) {
+            log("[!] Call control needs the Phone permission — grant it in the app");
+        } catch (Exception e) {
+            log("[!] Call control failed: " + e);
+        }
+    }
+
+    /** Push an incoming call to the watch's call screen (id 178, type CALL). */
+    public void sendIncomingCall(String caller) {
+        ble.sendSystemNotification(NoiseProtocol.SYS_CALL, "", caller, "Incoming call");
+    }
+
     /** Apply a SEND_MUSIC_CMD (id 193) from the watch to the phone's active player. */
     private void applyMusicControl(int cmd) {
         MediaController mc = activeMediaController();
@@ -776,6 +901,16 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     /** Read the phone's current media session and push it as SYNC_MUSIC_INFO (id 195). */
     public void pushCurrentMusic(boolean force) {
+        pushCurrentMusic(force, false);
+    }
+
+    /**
+     * @param answerWatch true when replying to the watch's own REQUEST_MUSIC_STATE poll. The watch
+     *                    expects one answer per request even when nothing changed; every other
+     *                    caller is deduplicated, because Spotify emits repeated metadata
+     *                    callbacks for the same track and each duplicate would cost BLE airtime.
+     */
+    private void pushCurrentMusic(boolean force, boolean answerWatch) {
         long now = System.currentTimeMillis();
         if (!force && now - lastMusicPushMs < MUSIC_PUSH_MIN_INTERVAL_MS) return;
         try {
@@ -786,10 +921,23 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 // polling competes with any long transfer (it stalls the health sync). Answer with
                 // NO_MUSIC_PLAYING so the panel can settle.
                 if (force) {
-                    log("[!] No active media session -> reporting NO_MUSIC_PLAYING");
-                    ble.sendMusicInfo(STATE_NO_MUSIC_PLAYING, "", "", "", volume(), maxVolume(),
-                            0, 0, null);
+                    int vol = volume();
+                    int maxVol = maxVolume();
+                    String sig = "none|" + vol + "|" + maxVol;
                     lastMusicPushMs = now;
+                    uiMusicAvailable = false;
+                    uiMusicPlaying = false;
+                    uiMusicTitle = "";
+                    uiMusicArtist = "";
+                    uiMusicPlayer = "";
+                    uiMusicVolume = vol;
+                    uiMusicMaxVolume = maxVol;
+                    if (answerWatch || !sig.equals(lastMusicSignature)) {
+                        log("[!] No active media session -> reporting NO_MUSIC_PLAYING");
+                        ble.sendMusicInfo(STATE_NO_MUSIC_PLAYING, "", "", "", vol, maxVol,
+                                0, 0, null);
+                        lastMusicSignature = sig;
+                    }
                 }
                 return;
             }
@@ -809,14 +957,27 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             // volume slider never moved however much the phone's volume changed.
             int vol = volume();
             int maxVol = maxVolume();
+            String signature = st + "|" + title + "|" + artist + "|" + player + "|" + vol
+                    + "|" + maxVol;
+            lastMusicPushMs = now;
+            lastPushedState = st;
+            uiMusicAvailable = true;
+            uiMusicPlaying = st == 2;
+            uiMusicTitle = title;
+            uiMusicArtist = artist;
+            uiMusicPlayer = player;
+            uiMusicVolume = vol;
+            uiMusicMaxVolume = maxVol;
+            bindMediaCallbacks(mc);
+            // Duplicate media callbacks are common (Spotify emits several per track) and a BLE
+            // write every time is pure battery drain. Only real content changes go out.
+            if (!answerWatch && signature.equals(lastMusicSignature)) return;
+            lastMusicSignature = signature;
             log("[*] Music: [" + player + "] " + title + " — " + artist + " (" + (dur / 1000)
                     + "s) vol=" + vol + "/" + maxVol + " state=" + st);
             byte[] art = albumArt(title, artist, md);
             ble.sendMusicInfo(st, title, artist, player,
                     vol, maxVol, (int) (pos / 1000), (int) (dur / 1000), art);
-            lastMusicPushMs = now;
-            lastPushedState = st;
-            bindMediaCallbacks(mc);
         } catch (Exception e) {
             logLine("[!] music read failed: " + e);
         }
@@ -1011,6 +1172,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         }
         else if (state == BleManager.STATE_DISCONNECTED) {
             deviceLabel = null;
+            // The link is gone, so the dedupe cache no longer reflects what the watch holds.
+            lastMusicSignature = "";
+            lastPushedState = -1;
             refreshNotification();
         }
         for (UiListener l : uiListeners) l.onServiceState(state, statusMessage);
@@ -1665,7 +1829,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     @Override
     public void onMusicStateRequest() {
-        pushCurrentMusic(true);
+        pushCurrentMusic(true, true);
     }
 
     @Override

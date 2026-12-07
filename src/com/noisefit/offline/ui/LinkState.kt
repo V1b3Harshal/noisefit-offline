@@ -88,7 +88,17 @@ class LinkState {
     var customReminderMinute by mutableStateOf(0)
     var customReminderEnabled by mutableStateOf(false)
 
+    var musicTitle by mutableStateOf("")
+    var musicArtist by mutableStateOf("")
+    var musicPlayer by mutableStateOf("")
+    var musicPlaying by mutableStateOf(false)
+    var musicAvailable by mutableStateOf(false)
+    var musicVolume by mutableStateOf(0)
+    var musicMaxVolume by mutableStateOf(0)
+
     var notifyAccess by mutableStateOf(false)
+    /** True when Android will let the foreground BLE service run without battery trimming. */
+    var batteryUnrestricted by mutableStateOf(false)
     var forwarding by mutableStateOf(true)
     var notifyPathSystem by mutableStateOf(true)
     var allowPromotions by mutableStateOf(false)
@@ -158,6 +168,13 @@ class LinkState {
         customReminderMinute = custom?.scheduledMinute ?: 0
         customReminderEnabled = custom?.enabled ?: false
         notifyPathSystem = WatchLinkService.useSystemNotificationPath()
+        musicTitle = service.musicTitle()
+        musicArtist = service.musicArtist()
+        musicPlayer = service.musicPlayer()
+        musicPlaying = service.musicPlaying()
+        musicAvailable = service.musicAvailable()
+        musicVolume = service.musicVolume()
+        musicMaxVolume = service.musicMaxVolume()
     }
 
     /** Notification-forwarding preferences live in shared prefs, not the service. */

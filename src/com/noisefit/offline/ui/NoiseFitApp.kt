@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.noisefit.offline.BleManager
 import com.noisefit.offline.Trends
+import com.noisefit.offline.Wear
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -109,6 +110,7 @@ data class Actions(
     val setCustomReminder: (String, Int, Int, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
     val clearCustomReminder: () -> Unit = {},
     val sendWeather: () -> Unit = {},
+    val musicControl: (Int) -> Unit = {},
     val syncTime: () -> Unit = {},
     val clearWatchData: () -> Unit = {},
     val clearAppData: () -> Unit = {},
@@ -122,6 +124,7 @@ data class Actions(
     val testNotification: () -> Unit = {},
     val openConsole: () -> Unit = {},
     val notificationAccess: () -> Unit = {},
+    val batteryOptimization: () -> Unit = {},
     val setDebugLogging: (Boolean) -> Unit = {},
     val clearLogs: () -> Unit = {},
 )
@@ -308,6 +311,7 @@ private fun TodayScreen(state: LinkState, actions: Actions) {
         item { ActivityRingsCard(v, state.stepGoal, state.sleepGoalMin, state.standGoal) }
         item { VitalsGlance(state) }
         item { SecondaryVitals(v) }
+        item { MusicCard(state, actions) }
         item { QuickActionsCard(actions) }
         item { InsightsCard(state.days) }
     }
@@ -563,7 +567,7 @@ private fun QuickActionsCard(actions: Actions) {
         Spacer(Modifier.height(10.dp))
         SoftButton("Push weather now", actions.sendWeather, Modifier.fillMaxWidth())
         Spacer(Modifier.height(6.dp))
-        Text("Ring watch vibrates it, so you can find it when it is nearby.",
+        Text("Ring watch vibrates for ~15 s. This firmware has no speaker command for find-watch.",
             style = MaterialTheme.typography.bodySmall, color = CmfOnSurfaceVariant)
     }
 }
@@ -578,6 +582,68 @@ private fun SoftButton(text: String, onClick: () -> Unit, modifier: Modifier = M
         colors = ButtonDefaults.outlinedButtonColors(contentColor = CmfOnSurface),
     ) {
         Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun MusicCard(state: LinkState, actions: Actions) {
+    CmfCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Dot(RingOrange, 9.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("Music", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (state.musicAvailable && state.musicPlayer.isNotEmpty()) {
+                Pill(state.musicPlayer.substringAfterLast('.').uppercase(Locale.US),
+                    CmfOnSurfaceVariant, CmfSurfaceContainer)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            if (state.musicAvailable && state.musicTitle.isNotEmpty()) state.musicTitle
+            else "Nothing playing on the phone",
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (state.musicAvailable && state.musicArtist.isNotEmpty()) {
+            Text(
+                state.musicArtist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = CmfOnSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!state.notifyAccess) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Enable Notification Access so the app can read the phone's player.",
+                style = MaterialTheme.typography.labelSmall,
+                color = CmfOnSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SoftButton("Prev", { actions.musicControl(Wear.CTRL_PREV) }, Modifier.weight(1f))
+            SoftButton(
+                if (state.musicPlaying) "Pause" else "Play",
+                { actions.musicControl(if (state.musicPlaying) Wear.CTRL_PAUSE else Wear.CTRL_PLAY) },
+                Modifier.weight(1f),
+            )
+            SoftButton("Next", { actions.musicControl(Wear.CTRL_NEXT) }, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SoftButton("Vol −", { actions.musicControl(Wear.CTRL_VOLUME_DOWN) }, Modifier.weight(1f))
+            Text(
+                "${state.musicVolume} / ${state.musicMaxVolume}",
+                style = MaterialTheme.typography.labelMedium,
+                color = CmfOnSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            SoftButton("Vol +", { actions.musicControl(Wear.CTRL_VOLUME_UP) }, Modifier.weight(1f))
+        }
     }
 }
 
@@ -1221,6 +1287,33 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
 
         item {
             CmfCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Background", style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f))
+                    Dot(if (state.batteryUnrestricted) CmfTertiary else CmfError, 8.dp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (state.batteryUnrestricted) "Unrestricted" else "Optimized",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (state.batteryUnrestricted) CmfTertiary else CmfError)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "The link runs as a foreground service. Battery optimization can still " +
+                        "suspend it on Doze or an aggressive OEM power saver.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(10.dp))
+                SoftButton(
+                    if (state.batteryUnrestricted) "Battery settings"
+                    else "Allow unrestricted background",
+                    actions.batteryOptimization,
+                    Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        item {
+            CmfCard {
                 Text("Daily goals", style = MaterialTheme.typography.titleLarge)
                 Text("Rings and progress bars use these targets.",
                     style = MaterialTheme.typography.bodySmall)
@@ -1473,7 +1566,7 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
 
         item {
             Text(
-                "NoiseFit Offline 1.2.0 · APRICOT protocol · weather via Open-Meteo",
+                "NoiseFit Offline 1.2.1 · APRICOT protocol · weather via Open-Meteo",
                 style = MaterialTheme.typography.labelMedium,
                 color = CmfOnSurfaceVariant,
             )

@@ -204,7 +204,7 @@ public final class Wear {
         return varintAt(check, 3);
     }
 
-    /** Watch identity from a BINDING_CHECK echo, e.g. {@code NoiseFit Curve_ABCD fw=1.1.2 type=30049}. */
+    /** Watch identity from a BINDING_CHECK echo, e.g. {@code NoiseFit Curve fw=1.1.2 type=30049}. */
     public static String bindIdentity(byte[] payload) {
         byte[] acct = rawField(payload, F_BIND_ACCOUNT);
         if (acct == null) return "";

@@ -15,8 +15,10 @@ Every row below was tested against the paired watch. `ERROR_CODE=1` is
 | 160 | find-my-phone | rings at max alarm volume |
 | 179 | app notification | round-trip with watch ACK |
 | 192 / 193 / 194 / 195 | music | two-way, verified |
+| 232 | vibration intensity (query) | `mode=2` |
 | 250 | simple setting summary | `vibration=2, power_saving=off, lang=104` |
 | 481 | classic-BT state | `ERROR_CODE=0` |
+| 495 / 496 | notification settings (`ring_mode`, `vibration_mode`) | set accepted, `ERROR_CODE=0` |
 
 ## NOT supported
 
@@ -35,6 +37,8 @@ Every row below was tested against the paired watch. `ERROR_CODE=1` is
 | 488 | schedule reminder |
 | 479 | continuous body temperature setting |
 | 500 | continuous blood-oxygen setting |
+| 501 / 502 | **find-wear settings** (ring and vibration mode) |
+| 507 | call-reminder setting (ringtone mode/volume) |
 | 511 | sleep reminder setting |
 | 732 | real-time heart-rate setting |
 | 754 | SpO2 monitor setting |
@@ -71,6 +75,12 @@ is `NOT_SUPPORT`). The drink-water reminder on the watch is its own autonomous b
 **3. Custom reminders are nevertheless fully achievable** — and better — via the working
 notification path (id 179). Any text, any schedule, any rule, including rules driven by the
 health archive. We do not need the watch's reminder system at all.
+
+**4. "Find watch" can only vibrate.** The firmware rejects the find-wear ring setting (501/502
+`NOT_SUPPORT`), and enabling the notification ring mode (496) does not make BLE notifications or a
+fake call (178, type CALL) audible — the watch has no BLE-triggered sound path. The app therefore
+repeats id 161 for ~15 s instead of one easy-to-miss pulse. The speaker is for classic-BT call
+audio only, and the watch currently has no BR/EDR bond with the phone.
 
 ## The two notification paths (verified on hardware)
 

@@ -24,3 +24,6 @@ hs_err_pid*.log
 
 # ---- Local captures / throwaway logs ----
 *.log
+.kotlin/
+# Local device screenshots can contain a watch MAC / pair key.
+/*.png

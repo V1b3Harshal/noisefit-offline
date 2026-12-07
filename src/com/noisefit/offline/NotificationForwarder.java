@@ -84,6 +84,19 @@ public class NotificationForwarder extends NotificationListenerService {
             }
             if (title.isEmpty() && text.isEmpty()) return;
 
+            // Incoming calls get the watch's own call screen (id 178, type CALL), which offers
+            // answer/decline/mute; those come back as SEND_CALL_STATE (id 180). They bypass the
+            // promo filter: a missed call is never noise.
+            if (Notification.CATEGORY_CALL.equals(n.category) || n.fullScreenIntent != null) {
+                String caller = !title.isEmpty() && !"Incoming call".equalsIgnoreCase(title)
+                        ? title : text;
+                if (!caller.isEmpty()) {
+                    WatchLinkService.log("[NotifyFwd] incoming call: " + caller);
+                    WatchLinkService.incomingCall(caller);
+                    return;
+                }
+            }
+
             // Configurable noise filter. Android labels most marketing as CATEGORY_PROMO and apps
             // often give promos their own channel, so this drops the bulk without a hand-maintained
             // per-app list. Rules and overrides live in NotificationFilter.

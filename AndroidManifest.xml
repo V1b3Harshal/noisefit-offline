@@ -18,10 +18,15 @@
     <!-- Weather feed only (Open-Meteo / ipwho.is); nothing else uses the network -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Answer/decline a call from the watch's call screen (id 180) -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+
     <!-- System utilities -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Ask the system to stop killing the BLE foreground service in Doze / OEM battery saver -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Foreground service: keeps the watch link alive while the app is backgrounded -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

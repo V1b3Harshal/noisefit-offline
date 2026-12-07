@@ -8,9 +8,11 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -36,14 +38,20 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
     private val state = LinkState()
     private var service: WatchLinkService? = null
     private var bound = false
+    private var permissionsRequested = false
     private val pending = ArrayList<(WatchLinkService) -> Unit>()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* the service reports what still fails */ }
+    ) {
+        // The first launch used to try connecting before the Bluetooth dialog was answered, then
+        // sit disconnected. Re-run the service's idle auto-connect once permissions settle.
+        WatchLinkService.ensureStarted(this)
+        maybeAskBatteryExemption()
+    }
 
     private val actions = Actions(
-        connect = { onLink { it.connectByMac(MainActivity.DEFAULT_WATCH_MAC) } },
+        connect = { onLink { it.connectSaved() } },
         connectDevice = { device -> onLink { it.connect(device) } },
         disconnect = { onLink { it.disconnect() } },
         scan = { onLink { it.startScan() } },
@@ -73,6 +81,7 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
         },
         clearCustomReminder = { onLink { it.clearCustomReminder() } },
         sendWeather = { onLink { it.sendWeather() } },
+        musicControl = { cmd -> onLink { it.musicControl(cmd) } },
         syncTime = { onLink { it.syncTime() } },
         clearWatchData = { onLink { it.clearWatchData() } },
         clearAppData = {
@@ -105,6 +114,7 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
         notificationAccess = {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         },
+        batteryOptimization = { requestBatteryExemption() },
         setDebugLogging = { enabled ->
             onLink { it.setDebugLogging(enabled) }
             state.debugLogging = enabled
@@ -121,6 +131,9 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
             state.bound = true
             link.addUiListener(this@CompanionActivity)
             link.logSnapshot().forEach { state.addLog(it) }
+            // Seed the music panel: state is otherwise only refreshed by media callbacks, which do
+            // not fire until something asks for the first read.
+            link.pushCurrentMusic(true)
             state.refresh(link)
             // The service can already be READY when this activity binds (rebind/rotation), so the
             // READY callback has fired before we listened. Pull the device state ourselves.
@@ -148,6 +161,7 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         requestPermissionsIfNeeded()
+        if (!permissionsRequested) maybeAskBatteryExemption()
         setContent {
             NoiseFitTheme {
                 LaunchedEffect(Unit) {
@@ -156,6 +170,7 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
                         state.refresh(service)
                         state.refreshNotificationPrefs(this@CompanionActivity)
                         state.notifyAccess = notificationAccessGranted()
+                        state.batteryUnrestricted = ignoringBatteryOptimizations()
                     }
                 }
                 NoiseFitApp(state, actions)
@@ -165,6 +180,11 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
 
     override fun onStart() {
         super.onStart()
+        // Permission status is re-checked on every launch; the actual request happened in
+        // onCreate. A clean install or a revoked grant must be caught before the link connects.
+        state.notifyAccess = notificationAccessGranted()
+        state.batteryUnrestricted = ignoringBatteryOptimizations()
+        if (!permissionsRequested) maybeAskBatteryExemption()
         if (!bound) {
             WatchLinkService.ensureStarted(this)
             bindService(
@@ -254,6 +274,7 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
 
     private fun requestPermissionsIfNeeded() {
         val needed = ArrayList<String>()
+        permissionsRequested = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             addIfMissing(needed, Manifest.permission.BLUETOOTH_SCAN)
             addIfMissing(needed, Manifest.permission.BLUETOOTH_CONNECT)
@@ -264,12 +285,50 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             addIfMissing(needed, Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
+        addIfMissing(needed, Manifest.permission.ANSWER_PHONE_CALLS)
+        if (needed.isNotEmpty()) {
+            permissionsRequested = true
+            permissionLauncher.launch(needed.toTypedArray())
+        }
     }
 
     private fun addIfMissing(out: MutableList<String>, permission: String) {
         if (ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED) {
             out.add(permission)
+        }
+    }
+
+    // ---------------- background survival ----------------
+
+    private fun ignoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    /** Ask once per install; the Settings card keeps the toggle reachable afterwards. */
+    private fun maybeAskBatteryExemption() {
+        if (ignoringBatteryOptimizations()) return
+        val prefs = getSharedPreferences("noisefit_offline", MODE_PRIVATE)
+        if (prefs.getBoolean("battery_prompted", false)) return
+        prefs.edit().putBoolean("battery_prompted", true).apply()
+        requestBatteryExemption()
+    }
+
+    private fun requestBatteryExemption() {
+        if (ignoringBatteryOptimizations()) return
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"),
+                )
+            )
+        } catch (e: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (ignored: Exception) {
+                // OEM removed both screens; the foreground service still works as far as allowed.
+            }
         }
     }
 }

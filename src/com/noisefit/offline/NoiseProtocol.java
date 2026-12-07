@@ -12,7 +12,7 @@ import java.util.TimeZone;
  * frames — both were disproven against the real watch and have been removed. See
  * docs/SEFUNCTION_ID_MAP.md for the authoritative id list.)
  *
- * <p>Verified working against NoiseFit Curve Calling_ABCD, firmware 1.1.2 (deviceType 30049).
+ * <p>Verified working against NoiseFit Curve Calling, firmware 1.1.2 (deviceType 30049).
  */
 public class NoiseProtocol {
 
@@ -45,7 +45,7 @@ public class NoiseProtocol {
     public static byte[] makeRawSEWearBind(String randomKey) {
         PbWriter checkInner = new PbWriter();
         checkInner.writeBool(1, false); // device_verify = false
-        checkInner.writeString(2, randomKey != null ? randomKey : "123456");
+        checkInner.writeString(2, randomKey != null ? randomKey : "");
 
         PbWriter accountInner = new PbWriter();
         accountInner.writeSubMessage(2, checkInner.toByteArray()); // field 2: bind_check
