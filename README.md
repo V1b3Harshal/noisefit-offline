@@ -6,8 +6,9 @@ A clean-room companion app for Noise smartwatches, written against the reverse-e
 **APRICOT** BLE protocol. It pairs, controls and reads the watch with **no official app, no
 account, no cloud** and **no INTERNET permission declared**.
 
-- **Package:** `com.noisefit.offline` — **Version:** 1.1.0
-- **Footprint:** ~81 KB (vs 171 MB for the official APK)
+- **Package:** `com.noisefit.offline` — **Version:** 1.2.0
+- **Footprint:** ~8.6 MB debug APK with the Jetpack Compose UI; the protocol/service core is
+  still dependency-free Java (the old 81 KB pure-View build is kept as `build_apk_legacy.sh`).
 - **Verified hardware:** NoiseFit Curve Calling_ABCD, firmware 1.1.2, deviceType 30049
 
 ---
@@ -49,34 +50,40 @@ need two varint bytes (`08 AC 02` = 300), so they must be varint-decoded, never 
 | Time sync | 48 | ✅ acked (`err=0`) |
 | Device info / battery | 32 / 33 | ✅ acked |
 | Find watch (vibrate) | 161 | ✅ acked |
-| Fitness data index | 112 | ✅ received (255 B `SEFitness`) — drilling into datasets is the next milestone |
-| Notification push (manual + forwarder) | 179 | ✅ confirmed on the watch screen |
-| Weather push + auto-reply to watch request | 129 / 130 | ✅ acked |
+| Fitness data index + archive sync | 112 / 113 / 115 | ✅ 10-14 datasets per sync, decoded into the snapshot and history |
+| Notification push (manual + forwarder) | 179 / 178 | ✅ confirmed on the watch screen; app + system paths, filters, quick replies |
+| Weather push | 129 / 130 | manual push works; auto-push disabled because the offline build has no forecast source |
 | **Watch → phone music control** | **193** | ✅ ✅ PLAY/PAUSE/PREV/NEXT/VOLUME applied to the live player, state echoed back |
 | Watch music-state request / panel quit | 192 / 194 | ✅ |
 | Music state push | 195 | ✅ acked |
+| Watch-face list / activate | 80 / 81 | ✅ 3 dials listed, switch applied (`SUCCESS` / `USED_NOW`) |
+| Reminders (move / water / stand / wind-down) | 179 / 212 | ✅ phone-side rules, wind-down also scheduled on the watch |
 | Auto-reconnect after BLE drop | — | ✅ survives status-133 drops |
 
 Known limitations are listed in §6.
 
 ---
 
-## 3. Build (fully offline toolchain)
+## 3. Build (Gradle + Compose)
 
 ```bash
 cd ~/re_lab/offline_noisefit
-./build_apk.sh          # aapt2 + javac + d8 + zipalign + apksigner
+./build_apk.sh          # wrapper around ./gradlew assembleDebug + versioned copy
+# or directly
+./gradlew assembleDebug
 ```
 
-The artifact name follows the manifest version (`NoiseFit_Offline_v1.1.0.apk`). Build
-requirements: `aapt2`, `android.jar` (API 35), `javac` 17+, `d8`, `zipalign`, `apksigner`,
-`python3` (used to inject `classes.dex` while packaging).
+`gradle.properties` pins `org.gradle.java.home` to JDK 17: Kotlin 2.1's compiler cannot parse
+the JDK 27 version string on this machine. The first build needs network for the Compose
+dependencies; after that the Gradle cache is enough. `build_apk_legacy.sh` is the old
+aapt2/javac/d8 pipeline and cannot compile the Kotlin UI — it is kept for protocol-only
+experiments.
 
 ## 4. Test
 
 ```bash
-./test/run_tests.sh     # 29 checks on the JVM: encoders, envelope/id decoding, music
-                        # commands, bind verdicts — incl. byte-exact payload the watch ACKed live
+./test/run_tests.sh     # 101 checks across 9 suites on the JVM: encoders, envelope/id
+                        # decoding, music commands, bind verdicts, fitness/trends/HRV/export
 ```
 
 The protocol tests need no phone or watch. `NoiseProtocol`/`Wear`/`PbReader`/`PbWriter`
@@ -87,11 +94,12 @@ deliberately avoid Android APIs so they can be exercised on the host.
 ```bash
 ./deploy_adb.sh                                   # install + launch + stream logcat
 # or manually
-adb install -r -g NoiseFit_Offline_v1.1.0.apk
-adb shell am start -n com.noisefit.offline/.MainActivity
+adb install -r -g NoiseFit_Offline_v1.2.0.apk
+adb shell am start -n com.noisefit.offline/.CompanionActivity   # Compose UI
 ```
 
-ADB control hooks (activity is `singleTop`, so `am start` reaches the running instance):
+The classic console is still exported for the ADB hooks below (`singleTop`, so `am start`
+reaches the running instance):
 
 ```bash
 adb shell am start -n com.noisefit.offline/.MainActivity --es cmd connect
@@ -132,30 +140,44 @@ See `docs/FIRMWARE_NOTES.md`, `docs/WATCHFACES.md`, `docs/FITNESS_DATASETS.md`.
 
 ## 6. Using the app
 
-1. **🔗 Connect Curve** — connects to the lab's watch; **🔍 Scan Watches** lists anything nearby.
-2. **Pair Key** — enter `random=` from the watch's QR screen. The key is remembered
-   (SharedPreferences) and replayed on every reconnect.
-   - A wrong key returns `VERIFICATION_FAILED (3)` — the log says so explicitly; the watch
-     keeps its binding.
-   - With no key stored, the app deliberately does **not** send a bind check when the watch
-     asks "are you bound?" instead of guessing a key.
-3. **⚡ APRICOT BIND** — full bind sequence (`config → id16 → id17 → id18 → id48`).
-4. **Features** — Health (112), Notify (179), Find (161), Info (32/33), Weather (129),
-   Music (195 push), Enable Forwarder (Notification Access).
-5. **Music**: with Notification Access granted, the watch's player panel drives the phone's
-   active media session (play/pause/skip/volume). Leaving the panel on the watch (194) stops
-   the sync; the phone's current state is pushed back after every command.
-6. **Notifications**: notifications are forwarded automatically after enabling Notification
-   Access. Media notifications route to the music channel; ongoing/group-summary noise and
-   duplicates (10 s window) are filtered; title/text are truncated to the watch's limits
-   (50/200 chars).
-7. **🔁 Auto-Rec** toggles auto-reconnect after unexpected drops.
+The launcher is `CompanionActivity`, a Material 3 shell with four tabs:
+
+1. **Today** — activity rings (steps / sleep / standing against goals), battery, HR range,
+   SpO₂, stress, HRV, trend insights and quick actions (sync, find watch, info, dials).
+2. **Vitals** — 7/30-day sparklines for steps, sleep, HR and SpO₂, a sleep summary with the
+   stage split (awake / light / deep / REM) when the watch reports it, and the plain-language
+   insights from `Trends`.
+3. **Device** — connect/disconnect, nearby scan, pair key + APRICOT bind, find watch, device
+   info, watch-dial list with activate, reminder toggles (move / water / stand / wind-down)
+   with hour stepper and per-rule test, ring-my-phone, and the watch's scheduled alarms.
+4. **Settings** — auto-reconnect, auto health sync, notification access status, a forwarding
+   master switch, delivery path (system-with-replies vs app), notification filters
+   (promotions / social / ongoing / group / low priority), quick-reply list, live log, and a
+   button that opens the classic console.
+
+Protocol behaviour is unchanged from the console:
+
+- **Pair Key** — enter `random=` from the watch's QR screen; it is remembered and replayed.
+  A wrong key returns `VERIFICATION_FAILED (3)` and keeps the watch's binding.
+- **Notifications** are forwarded after granting Notification Access; media notifications go
+  to the music channel, duplicates and group summaries are filtered (50/200 char limits).
+- **Music** is two-way: the watch panel drives the phone's active media session, and the phone
+  pushes its state back after every command.
+- **Reminders** are phone-side rules delivered over the notification path, so they work on a
+  firmware whose own reminder settings are `NOT_SUPPORT`. Wind-down is additionally written to
+  the watch's event list (id 212), so it fires even with the phone away.
+- **Weather** is not pushed automatically: the build has no internet permission, and sending
+  the old hardcoded probe values would put fake weather on the watch.
 
 **Known limitations**
-- No foreground service yet: Android may kill the process while the app is backgrounded,
-  which silently drops BLE. Notifications push to the watch only while the process lives.
-- Fitness datasets are not parsed yet — the app only logs that the index arrived.
-- Watchface upload, alarms/reminders, call state (180) and OTA are not implemented.
+- Sleep **stage breakdown** is shown for the latest night (held in the live snapshot), but it is
+  not persisted per day in the history store, so older rows keep duration/score only.
+- Watch-face **install** is blocked by the firmware; listing, switching and removing work.
+- On-demand measurements are `NOT_SUPPORT` on this firmware, so vitals can be up to 5 minutes
+  old. OTA is recon-only.
+- Workouts/GPS, cloud backup and in-app updates from the CMF client are intentionally absent:
+  this firmware exposes no workout sessions and the app is offline by design.
+- Debug Compose APK is ~8.6 MB; a minified release build is the next size step.
 
 ---
 
@@ -166,10 +188,17 @@ src/com/noisefit/offline/    Wear.java              SEWear envelope decode + id 
                              PbWriter / PbReader    dependency-free protobuf codec
                              NoiseProtocol.java     verified SEWear packet builders
                              BleManager.java        GATT, flow control, auto-bind, reconnect
-                             MainActivity.java      control UI + music control + ADB hooks
+                             WatchLinkService.java  foreground link + history + reminders
+                             Fitness / Trends / Hrv health decoding and trend maths
+                             CompanionActivity.kt   Compose launcher, binds the service
+                             ui/Theme.kt            light CMF-style palette, fonts, cards
+                             ui/LinkState.kt        observable snapshot of the service
+                             ui/NoiseFitApp.kt      Today / Vitals / Device / Settings
+                             MainActivity.java      classic console + ADB hooks
                              NotificationForwarder  NotificationListenerService -> watch (179)
 test/run_tests.sh            host-side protocol regression tests
-build_apk.sh / deploy_adb.sh offline build + one-command deploy
+build.gradle.kts             AGP 8.9 / Kotlin 2.1 / Compose build (sources stay in src/)
+build_apk.sh                 Gradle wrapper build; build_apk_legacy.sh is the old pipeline
 docs/SEFUNCTION_ID_MAP.md    325 SEFunctionId values extracted from the official SDK
 ```
 

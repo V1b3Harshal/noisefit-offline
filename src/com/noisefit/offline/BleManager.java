@@ -175,6 +175,38 @@ public class BleManager {
         }
     }
 
+    /** Last watch-face list reported by the watch (id 80). */
+    public static final class WatchFace {
+        public final String id;
+        public final boolean current;
+
+        public WatchFace(String id, boolean current) {
+            this.id = id;
+            this.current = current;
+        }
+    }
+
+    private final java.util.List<WatchFace> watchFaces = new java.util.ArrayList<>();
+    private final java.util.List<String> quickReplies = new java.util.ArrayList<>();
+    private final java.util.List<String> watchEvents = new java.util.ArrayList<>();
+    /** Dial id from the last SET_WATCH_FACE, because the ack omits it. */
+    private String lastFaceRequest;
+
+    /** Latest dial list, in watch order. */
+    public java.util.List<WatchFace> watchFaces() {
+        return new java.util.ArrayList<>(watchFaces);
+    }
+
+    /** Latest quick-reply list read from the watch (id 181). */
+    public java.util.List<String> quickReplies() {
+        return new java.util.ArrayList<>(quickReplies);
+    }
+
+    /** Latest event/alarm list read from the watch (id 211), formatted for display. */
+    public java.util.List<String> watchEvents() {
+        return new java.util.ArrayList<>(watchEvents);
+    }
+
     public BleManager(Context context, BleListener listener) {
         this.context = context;
         this.listener = listener;
@@ -667,6 +699,7 @@ public class BleManager {
             case 211: {
                 byte[] menu = Wear.rawField(payload, 15);
                 byte[] list = menu == null ? null : Wear.rawField(menu, 2);
+                watchEvents.clear();
                 if (list == null) {
                     logi("[*] Watch events: none set");
                     break;
@@ -682,10 +715,12 @@ public class BleManager {
                     } else if (f.number == 1 && f.rawBytes != null) {
                         n++;
                         byte[] t = Wear.rawField(f.rawBytes, 2);
-                        logi("      event " + n + ": \"" + strField(f.rawBytes, 1) + "\" at "
-                                + (t == null ? "?" : (varintField(t, 1) + "-" + varintField(t, 2) + "-"
+                        String text = strField(f.rawBytes, 1);
+                        String when = t == null ? "?" : (varintField(t, 1) + "-" + varintField(t, 2) + "-"
                                 + varintField(t, 3) + " " + varintField(t, 4) + ":"
-                                + varintField(t, 5))));
+                                + varintField(t, 5));
+                        watchEvents.add(when + "  " + text);
+                        logi("      event " + n + ": \"" + text + "\" at " + when);
                     }
                 }
                 logi("[*] Watch events: " + n + " set, capacity " + maxEv);
@@ -701,6 +736,7 @@ public class BleManager {
             case 181: {
                 byte[] nf = Wear.rawField(payload, 13);
                 byte[] list = nf == null ? null : Wear.rawField(nf, 5);
+                quickReplies.clear();
                 if (list == null) { logi("[*] Quick replies: (none set)"); break; }
                 int n = 0;
                 PbReader r = new PbReader(list);
@@ -709,7 +745,9 @@ public class BleManager {
                     if (f == null) break;
                     if (f.number != 1 || f.rawBytes == null) continue;
                     n++;
-                    logi("      reply " + n + ": \"" + strField(f.rawBytes, 1) + "\"");
+                    String reply = strField(f.rawBytes, 1);
+                    quickReplies.add(reply);
+                    logi("      reply " + n + ": \"" + reply + "\"");
                 }
                 logi("[*] Quick replies on watch: " + n);
                 break;
@@ -749,6 +787,7 @@ public class BleManager {
                 byte[] list = wf == null ? null : Wear.rawField(wf, 1);
                 if (list != null) {
                     int n = 0;
+                    java.util.List<WatchFace> parsed = new java.util.ArrayList<>();
                     PbReader r = new PbReader(list);
                     while (r.hasMore()) {
                         PbReader.Field f = r.nextField();
@@ -757,15 +796,29 @@ public class BleManager {
                         n++;
                         String fid = strField(f.rawBytes, 1);
                         int cur = varintField(f.rawBytes, 2);
+                        parsed.add(new WatchFace(fid, cur == 1));
                         logi("      dial " + n + ": id=" + fid
                                 + (cur == 1 ? "  <- current" : ""));
                     }
+                    watchFaces.clear();
+                    watchFaces.addAll(parsed);
                     logi("[*] Watch-face list: " + n + " dial(s)");
                 } else if (wf != null) {
                     String fid = strField(wf, 2);
                     byte[] ir = Wear.rawField(wf, 6);           // install_result
                     int code = ir == null ? -1 : varintField(ir, 2);
                     int setting = varintField(wf, 3);            // SESettingResult
+                    // The success/used-now reply omits the id, so fall back to the dial we asked for.
+                    String target = (fid != null && !fid.isEmpty()) ? fid : lastFaceRequest;
+                    if (id == 81 && (setting == 0 || setting == 2)
+                            && target != null && !target.isEmpty()) {
+                        java.util.List<WatchFace> updated = new java.util.ArrayList<>();
+                        for (WatchFace face : watchFaces) {
+                            updated.add(new WatchFace(face.id, face.id.equals(target)));
+                        }
+                        watchFaces.clear();
+                        watchFaces.addAll(updated);
+                    }
                     logi("[*] Watch-face reply id=" + id + " faceId=" + fid
                             + (setting >= 0 ? " setting=" + settingResultName(setting) : "")
                             + (code >= 0 ? " install=" + installCodeName(code) : "")
@@ -776,8 +829,9 @@ public class BleManager {
                 break;
             }
             case 130:
-                logi("[*] Watch requests weather (id:130) -> pushing forecast (id:129)");
-                mainHandler.postDelayed(this::sendWeather, 400);
+                // No internet permission, so there is no real forecast to send. Pushing the old
+                // hardcoded probe values would show fake weather on the watch; stay silent.
+                logi("[*] Watch requests weather (id:130) — offline build has no forecast source");
                 break;
             case 160: {
                 // SEWear.micro_function(12).find_phone_mode(1); SEFindPhoneMode: 0=START 1=STOP
@@ -859,7 +913,9 @@ public class BleManager {
             appendIf(sb, "serial", strField(info, 4));
             byte[] batt = Wear.rawField(info, 5);                   // SEDeviceBatteryStatus
             if (batt != null) {
-                sb.append(" battery=").append(varintField(batt, 1));
+                int cap = varintField(batt, 1);
+                sb.append(" battery=").append(cap);
+                if (cap >= 0) snapshot.batteryPct = cap;
                 int cs = varintField(batt, 2);
                 if (cs >= 0) sb.append(" charge=").append(cs);
             }
@@ -1162,6 +1218,14 @@ public class BleManager {
                     Fitness.Sleep sl = Fitness.parseSleep(data);
                     snapshot.sleepDurationMin = sl.duration;
                     snapshot.sleepScore = sl.score;
+                    snapshot.sleepAwakeMin = sl.awake;
+                    snapshot.sleepAwakePct = sl.awakePct;
+                    snapshot.sleepLightMin = sl.light;
+                    snapshot.sleepLightPct = sl.lightPct;
+                    snapshot.sleepDeepMin = sl.deep;
+                    snapshot.sleepDeepPct = sl.deepPct;
+                    snapshot.sleepRemMin = sl.rem;
+                    snapshot.sleepRemPct = sl.remPct;
                     break;
                 }
                 case Fitness.FIT_RRI: {
@@ -1227,6 +1291,7 @@ public class BleManager {
 
     /** Activate one of the dials the watch already holds: SEWear{id:81}. */
     public void setWatchFace(String id) {
+        lastFaceRequest = id;
         logi("[*] Set watch face -> id:81 id=" + id);
         sendApricotPacket(NoiseProtocol.makeWatchFaceId(NoiseProtocol.ID_SET_WATCH_FACE, id));
     }

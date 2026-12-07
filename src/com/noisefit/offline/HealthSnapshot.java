@@ -20,6 +20,11 @@ public final class HealthSnapshot {
     /** Last night's sleep, or -1 if unknown. */
     public int sleepDurationMin = -1;
     public int sleepScore = -1;
+    /** Sleep-stage split from SESleepData: minutes and percent, or -1 when absent. */
+    public int sleepAwakeMin = -1, sleepAwakePct = -1;
+    public int sleepLightMin = -1, sleepLightPct = -1;
+    public int sleepDeepMin = -1, sleepDeepPct = -1;
+    public int sleepRemMin = -1, sleepRemPct = -1;
 
     /** Effective-standing samples summed, or -1 if unknown. */
     public int standingTotal = -1;

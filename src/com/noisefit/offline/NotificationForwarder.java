@@ -72,6 +72,8 @@ public class NotificationForwarder extends NotificationListenerService {
                 return;
             }
 
+            if (!isForwardingEnabled(this)) return;
+
             String title = text(ex, Notification.EXTRA_TITLE, Notification.EXTRA_TITLE_BIG);
             String text = text(ex, Notification.EXTRA_BIG_TEXT, Notification.EXTRA_TEXT);
             if (text.isEmpty()) {
@@ -156,6 +158,29 @@ public class NotificationForwarder extends NotificationListenerService {
 
     /** Bundle key names as a plain list; Bundle.keySet() has no useful toString. */
     private static final String FILTER_PREFS = "notif_filter";
+
+    /** Master switch for forwarding app notifications (media/music is unaffected). */
+    public static boolean isForwardingEnabled(Context ctx) {
+        return ctx.getSharedPreferences(FILTER_PREFS, Context.MODE_PRIVATE)
+                .getBoolean("enabled", true);
+    }
+
+    public static void setForwardingEnabled(Context ctx, boolean on) {
+        ctx.getSharedPreferences(FILTER_PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean("enabled", on).apply();
+    }
+
+    /** Read one filter flag; keys match {@link NotificationFilter.Config} fields. */
+    public static boolean filterFlag(Context ctx, String key, boolean fallback) {
+        return ctx.getSharedPreferences(FILTER_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(key, fallback);
+    }
+
+    public static void setFilterFlag(Context ctx, String key, boolean value) {
+        ctx.getSharedPreferences(FILTER_PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(key, value).apply();
+        filterCfg = null;                 // drop the cache so the new rule takes effect at once
+    }
     // volatile + invalidated on every change: caching this without invalidation meant a newly set
     // blocklist was never picked up until the process restarted.
     private static volatile NotificationFilter.Config filterCfg;

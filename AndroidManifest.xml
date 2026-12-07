@@ -1,12 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.noisefit.offline"
-    android:versionCode="2"
-    android:versionName="1.1.0">
-
-    <uses-sdk
-        android:minSdkVersion="26"
-        android:targetSdkVersion="35" />
+    android:versionCode="3"
+    android:versionName="1.2.0">
 
     <!-- BLE Permissions -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -34,12 +29,13 @@
     <application
         android:label="@string/app_name"
         android:icon="@drawable/ic_watch"
-        android:theme="@android:style/Theme.DeviceDefault"
+        android:theme="@style/Theme.NoiseFit"
         android:allowBackup="false"
         android:supportsRtl="true">
 
+        <!-- Compose UI. Owns navigation and renders the link state; the service does the work. -->
         <activity
-            android:name=".MainActivity"
+            android:name=".CompanionActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -49,6 +45,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Classic programmatic console, kept exported so the documented ADB hooks keep working
+             (adb shell am start, extra cmd=connect). -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:screenOrientation="portrait" />
 
         <!-- Owns the BLE link, notification forwarding and music channel; runs in the
              foreground so the link survives backgrounding. Started + bound by MainActivity,

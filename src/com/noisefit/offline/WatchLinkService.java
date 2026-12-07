@@ -376,11 +376,51 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     /** Activate a dial the watch already holds (id 81). */
     public void setWatchFace(String id) {
         ble.setWatchFace(id);
+        // The activation reply carries no list, so re-read it to refresh the "current" marker.
+        mainHandler.postDelayed(() -> ble.fetchWatchFaceList(), 2500);
     }
 
     /** Delete a dial the watch holds (id 82). */
     public void removeWatchFace(String id) {
         ble.removeWatchFace(id);
+        mainHandler.postDelayed(() -> ble.fetchWatchFaceList(), 1200);
+    }
+
+    /** Latest dial list reported by the watch. */
+    public List<BleManager.WatchFace> watchFaces() {
+        return ble.watchFaces();
+    }
+
+    /** Latest quick-reply list reported by the watch. */
+    public List<String> quickReplies() {
+        return ble.quickReplies();
+    }
+
+    /** Latest event/alarm list read from the watch. */
+    public List<String> watchEvents() {
+        return ble.watchEvents();
+    }
+
+    /** Replace the watch's canned replies (id 182). */
+    public void setQuickReplies(List<String> replies) {
+        ble.setQuickReplies(replies);
+    }
+
+    /** Wind-down reminder hour, or -1 when disabled. */
+    public int getSleepTargetHour() {
+        return sleepTargetHour;
+    }
+
+    public boolean isAutoSync() {
+        return autoSync;
+    }
+
+    public long getSyncIntervalMs() {
+        return syncIntervalMs;
+    }
+
+    public boolean isReminderViaSystemPath() {
+        return reminderViaSystemPath;
     }
 
     /** Latest health figures gathered by the sync. */
@@ -875,6 +915,11 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         if (healthStore == null) healthStore = new HealthStore(this);
         healthStore.upsert(snapshot);
         log("[*] History: stored " + snapshot.day + " (" + healthStore.count() + " day(s) total)");
+        // The archive transfer keeps the watch busy; read the dial/event lists only once it is done.
+        mainHandler.postDelayed(() -> {
+            ble.fetchWatchFaceList();
+            ble.fetchEvents();
+        }, 1500);
     }
 
     /** "12h 30m" or "-". */

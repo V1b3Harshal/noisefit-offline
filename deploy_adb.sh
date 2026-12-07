@@ -27,14 +27,17 @@ if [ -z "$DEVICES" ]; then
     adb wait-for-device
 fi
 
-DEVICE_ID=$(adb devices | grep -v "List of devices" | grep "device$" | head -n 1 | awk '{print $1}')
-echo "[+] Detected device: $DEVICE_ID"
+DEVICE_ID="${1:-${ADB_SERIAL:-}}"
+if [ -z "$DEVICE_ID" ]; then
+    DEVICE_ID=$(adb devices | grep -v "List of devices" | grep "device$" | head -n 1 | awk '{print $1}')
+fi
+echo "[+] Using device: $DEVICE_ID"
 
 echo "[*] Installing $APK ..."
 adb -s "$DEVICE_ID" install -r -g "$APK"
 
-echo "[*] Launching com.noisefit.offline.MainActivity..."
-adb -s "$DEVICE_ID" shell am start -n com.noisefit.offline/.MainActivity
+echo "[*] Launching com.noisefit.offline.CompanionActivity..."
+adb -s "$DEVICE_ID" shell am start -n com.noisefit.offline/.CompanionActivity
 
 echo "=========================================================="
 echo " App launched successfully on device!"
