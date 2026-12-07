@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.app.AlarmManager;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
@@ -30,14 +31,17 @@ import android.text.format.DateFormat;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Foreground service that owns the watch link.
@@ -182,6 +186,11 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         ble = new BleManager(this, this);
         replyTarget = null;
         registerReceiver(volumeReceiver, new IntentFilter(VOLUME_CHANGED_ACTION));
+        IntentFilter clockChanges = new IntentFilter();
+        clockChanges.addAction(Intent.ACTION_TIME_CHANGED);
+        clockChanges.addAction(Intent.ACTION_TIMEZONE_CHANGED);
+        clockChanges.addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED);
+        registerReceiver(clockReceiver, clockChanges);
         initReminders();
         initGoals();
         initQuickReplies();
@@ -232,6 +241,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     public void onDestroy() {
         try {
             unregisterReceiver(volumeReceiver);
+            unregisterReceiver(clockReceiver);
         } catch (Exception ignored) {
             // never registered
         }
@@ -242,6 +252,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         }
         mainHandler.removeCallbacks(reminderTick);
         mainHandler.removeCallbacks(syncTick);
+        weatherExecutor.shutdownNow();
         stopFindPhone();
         if (ble != null) ble.disconnect();
         if (instance == this) instance = null;
@@ -593,8 +604,61 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         ble.findWatch();
     }
 
+    /** Fetch a fresh forecast (or reuse a recent one) and push it: SEWear{id:129}. */
     public void sendWeather() {
-        ble.sendWeather();
+        refreshWeather(false);
+    }
+
+    /** Watch asked for weather (id 130). Answer from cache when fresh, else fetch. */
+    @Override
+    public void onWeatherRequest() {
+        refreshWeather(false);
+    }
+
+    private void refreshWeather(boolean force) {
+        long age = System.currentTimeMillis() - weatherFetchedMs;
+        if (!force && cachedWeather != null && age < WEATHER_TTL_MS) {
+            pushWeather(cachedWeather);
+            return;
+        }
+        if (weatherFetching) return;
+        weatherFetching = true;
+        weatherExecutor.execute(() -> {
+            WeatherProvider.Forecast f = null;
+            try {
+                f = new WeatherProvider(WatchLinkService.this).fetch();
+            } catch (Exception e) {
+                log("[!] Weather fetch failed: " + e);
+            }
+            WeatherProvider.Forecast result = f;
+            mainHandler.post(() -> {
+                weatherFetching = false;
+                if (result == null) {
+                    log("[!] Weather unavailable (no location/forecast) — watch left unchanged");
+                    return;
+                }
+                cachedWeather = result;
+                weatherFetchedMs = System.currentTimeMillis();
+                pushWeather(result);
+            });
+        });
+    }
+
+    private void pushWeather(WeatherProvider.Forecast f) {
+        if (ble == null || ble.getConnectionState() != BleManager.STATE_READY) return;
+        java.util.List<NoiseProtocol.HourEntry> hours = new java.util.ArrayList<>();
+        for (WeatherProvider.Hour h : f.hourly) {
+            hours.add(new NoiseProtocol.HourEntry(h.now, h.now, h.now, h.humidity,
+                    h.weatherId, h.name, 0, 0, 10));
+        }
+        ble.pushHourlyWeather(f.city, hours);
+        ble.pushWeather(f.city, f.now, f.low, f.high, f.humidity, f.weatherId, f.name);
+    }
+
+    /** One-line summary for the app, empty until the first fetch. */
+    public String weatherSummary() {
+        WeatherProvider.Forecast f = cachedWeather;
+        return f == null ? "" : f.toString();
     }
 
     public void injectWatchMessage(byte[] payload) {
@@ -889,6 +953,24 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         }
     };
 
+    /** Travel/manual clock changes should reach the watch immediately, not on the next tick. */
+    private final BroadcastReceiver clockReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (Intent.ACTION_TIMEZONE_CHANGED.equals(action)
+                    || Intent.ACTION_TIME_CHANGED.equals(action)) {
+                log("[*] Phone clock/timezone changed — syncing the watch");
+                syncTime();
+                // Alarms are stored as wall-clock dates, so a zone jump moves their real time too.
+                syncWatchEvents();
+            } else if (AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED.equals(action)) {
+                log("[*] Phone alarm list changed — mirroring the next one");
+                syncWatchEvents();
+            }
+        }
+    };
+
     /** Phone's current music-stream volume, or 0. */
     private int volume() {
         AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
@@ -925,6 +1007,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             // The bind handshake carries its own time sync, but it only runs on a successful
             // bind. Sync again directly so a clock that drifted while disconnected catches up.
             mainHandler.postDelayed(this::syncTime, 2200);
+            mainHandler.postDelayed(() -> refreshWeather(false), 3500);
         }
         else if (state == BleManager.STATE_DISCONNECTED) {
             deviceLabel = null;
@@ -957,24 +1040,44 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     public void syncWatchEvents() {
         java.util.List<NoiseProtocol.WatchEvent> events = new java.util.ArrayList<>();
         java.util.Calendar c = java.util.Calendar.getInstance();
+
+        // Mirror the next alarm from the phone's clock app. Only the next one is exposed by
+        // Android (AlarmManager.getNextAlarmClock), and its repetition is not visible: after it
+        // fires the watch reports the event and we read the following occurrence from the phone.
+        long alarmMs = nextPhoneAlarmMs();
+        lastPushedAlarmMs = alarmMs;
+        if (alarmMs > 0) {
+            java.util.Calendar t = java.util.Calendar.getInstance();
+            t.setTimeInMillis(alarmMs);
+            events.add(new NoiseProtocol.WatchEvent(PHONE_ALARM_LABEL,
+                    t.get(java.util.Calendar.YEAR), t.get(java.util.Calendar.MONTH) + 1,
+                    t.get(java.util.Calendar.DAY_OF_MONTH), t.get(java.util.Calendar.HOUR_OF_DAY),
+                    t.get(java.util.Calendar.MINUTE)));
+        }
+
         for (ReminderEngine.Reminder r : reminderRules) {
             if (!r.enabled) continue;
             int hour = -1;
+            int minute = 0;
             String text = null;
             if (r.kind == ReminderEngine.Kind.SLEEP && sleepTargetHour >= 0) {
                 hour = sleepTargetHour;
                 String label = ble.getHealthSnapshot().sleepLabel();
-                text = label.isEmpty() ? "Wind down" : "Wind down — slept " + label;
-            } else if (r.kind == ReminderEngine.Kind.CUSTOM && r.scheduledHour >= 0) {
+                text = label.isEmpty() ? "Bedtime" : "Bedtime — slept " + label;
+            } else if (r.kind == ReminderEngine.Kind.CUSTOM && r.scheduledHour >= 0
+                    && r.message != null) {
                 hour = r.scheduledHour;
+                minute = Math.max(0, Math.min(59, r.scheduledMinute));
                 text = r.message;
             }
             if (hour < 0 || text == null) continue;
             java.util.Calendar t = ReminderEngine.nextOccurrence(hour, c);
             events.add(new NoiseProtocol.WatchEvent(text, t.get(java.util.Calendar.YEAR),
                     t.get(java.util.Calendar.MONTH) + 1, t.get(java.util.Calendar.DAY_OF_MONTH),
-                    hour, 0));
+                    hour, minute));
         }
+        // Firmware holds six. The phone alarm was added first so it survives the trim.
+        while (events.size() > MAX_WATCH_EVENTS) events.remove(events.size() - 1);
         if (events.isEmpty()) {
             log("[*] No time-based rules to schedule on the watch");
             ble.setEvents(events);                 // clear any stale schedule
@@ -986,6 +1089,27 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     public void showWatchEvents() {
         ble.fetchEvents();
+    }
+
+    /** Next alarm set in the phone's clock app, 0 when none or already fired. */
+    private long nextPhoneAlarmMs() {
+        try {
+            AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+            if (am == null) return 0;
+            AlarmManager.AlarmClockInfo info = am.getNextAlarmClock();
+            if (info == null) return 0;
+            long trigger = info.getTriggerTime();
+            return trigger > System.currentTimeMillis() ? trigger : 0;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** "Wed 07:30" for the next phone alarm, or "" when none is set. */
+    public String nextPhoneAlarmLabel() {
+        long t = nextPhoneAlarmMs();
+        if (t <= 0) return "";
+        return new SimpleDateFormat("EEE HH:mm", Locale.getDefault()).format(new Date(t));
     }
 
     // ---------------- health history ----------------
@@ -1037,6 +1161,17 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private static final String QUICK_SEP = "\u001F";
     /** User-edited replies, or null when the defaults should be used. */
     private List<String> customQuickReplies = null;
+
+    // Weather: one small fetch per 45 min is plenty for a daily forecast panel.
+    private static final long WEATHER_TTL_MS = 45L * 60_000;
+    private static final int MAX_WATCH_EVENTS = 6;
+    private static final String PHONE_ALARM_LABEL = "Phone alarm";
+    private final ExecutorService weatherExecutor = Executors.newSingleThreadExecutor();
+    private volatile WeatherProvider.Forecast cachedWeather;
+    private volatile long weatherFetchedMs = 0L;
+    private volatile boolean weatherFetching = false;
+    /** Trigger time last mirrored onto the watch, so a changed alarm re-syncs promptly. */
+    private long lastPushedAlarmMs = 0L;
     private boolean reminderViaSystemPath = true;
     private final Map<String, Long> lastFiredMs = new HashMap<>();
 
@@ -1056,14 +1191,16 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             lastFiredMs.put(r.id, p.getLong("fired." + r.id, 0L));
         }
         // restore any custom rules
-        String custom = p.getString("custom", "");
+        String custom = p.getString("custom.text", p.getString("custom", ""));
         if (!custom.isEmpty()) {
-            ReminderEngine.Reminder r = ReminderEngine.parseRule("custom:" + custom);
-            if (r != null) {
-                r.enabled = p.getBoolean("enabled.custom", false);
-                lastFiredMs.put("custom", p.getLong("fired.custom", 0L));
-                reminderRules.add(r);
-            }
+            ReminderEngine.Reminder r = new ReminderEngine.Reminder("custom",
+                    ReminderEngine.Kind.CUSTOM,
+                    p.getBoolean("custom.enabled", p.getBoolean("enabled.custom", false)),
+                    Math.max(5, p.getInt("custom.minutes", 120)), custom);
+            r.scheduledHour = p.getInt("custom.hour", -1);
+            r.scheduledMinute = p.getInt("custom.minute", 0);
+            lastFiredMs.put("custom", p.getLong("fired.custom", 0L));
+            reminderRules.add(r);
         }
     }
 
@@ -1133,10 +1270,72 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             e.putBoolean("enabled." + r.id, r.enabled);
             e.putLong("fired." + r.id, lastFiredMs.getOrDefault(r.id, 0L));
         }
+        ReminderEngine.Reminder custom = reminderById("custom");
+        if (custom != null && custom.message != null) {
+            e.putString("custom.text", custom.message);
+            e.putString("custom", custom.message);
+            e.putInt("custom.minutes", custom.intervalMinutes);
+            e.putInt("custom.hour", custom.scheduledHour);
+            e.putInt("custom.minute", custom.scheduledMinute);
+            e.putBoolean("custom.enabled", custom.enabled);
+        } else {
+            e.remove("custom.text");
+            e.remove("custom");
+            e.remove("custom.minutes");
+            e.remove("custom.hour");
+            e.remove("custom.minute");
+            e.remove("custom.enabled");
+        }
         e.putInt("sleepTargetHour", sleepTargetHour);
         e.putLong("syncIntervalMs", syncIntervalMs);
         e.putBoolean("autoSync", autoSync);
         e.apply();
+    }
+
+    /**
+     * Create or edit the single custom reminder. Empty text removes it.
+     *
+     * @param atHour    hour of day for a fixed-time rule, or -1 to repeat every {@code minutes}
+     * @param atMinute  minute of the fixed time (ignored when {@code atHour} is -1)
+     */
+    public void setCustomReminder(String text, int minutes, int atHour, int atMinute,
+                                  boolean enabled) {
+        String clean = text == null ? "" : text.trim();
+        if (clean.isEmpty()) {
+            clearCustomReminder();
+            return;
+        }
+        if (minutes < 5) minutes = 5;
+        int hour = atHour < 0 || atHour > 23 ? -1 : atHour;
+        int minute = Math.max(0, Math.min(59, atMinute));
+        ReminderEngine.Reminder r = reminderById("custom");
+        if (r == null) {
+            r = new ReminderEngine.Reminder("custom", ReminderEngine.Kind.CUSTOM,
+                    enabled, minutes, clean);
+            reminderRules.add(r);
+        } else {
+            r.message = clean;
+            r.intervalMinutes = minutes;
+            r.enabled = enabled;
+        }
+        r.scheduledHour = hour;
+        r.scheduledMinute = minute;
+        log("[*] Custom reminder saved: \"" + clean + "\" "
+                + (hour >= 0 ? String.format(Locale.US, "at %02d:%02d (watch)", hour, minute)
+                             : "every " + minutes + " min"));
+        persistReminders();
+        syncWatchEvents();
+    }
+
+    public void clearCustomReminder() {
+        ReminderEngine.Reminder r = reminderById("custom");
+        if (r != null) {
+            reminderRules.remove(r);
+            lastFiredMs.remove("custom");
+            log("[*] Custom reminder removed");
+        }
+        persistReminders();
+        syncWatchEvents();
     }
 
     /** One pass of the rule set; pushes anything due and records when it fired. */
@@ -1250,7 +1449,8 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
 
     /** Fire a rule's text now, regardless of schedule — for testing without waiting. */
     public void testReminder(String spec) {
-        ReminderEngine.Reminder r = ReminderEngine.parseRule(spec);
+        ReminderEngine.Reminder r = reminderById(spec);
+        if (r == null) r = ReminderEngine.parseRule(spec);
         if (r == null) {
             log("[!] Unknown reminder: " + spec + " (try move|water|stand|sleep|custom:<text>)");
             return;
@@ -1296,6 +1496,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         public void run() {
             if (ble.getConnectionState() == BleManager.STATE_READY) {
                 ble.syncTime();           // clock drift / timezone changes while connected
+                // A phone alarm added or removed since the last push moves this value.
+                if (nextPhoneAlarmMs() != lastPushedAlarmMs) syncWatchEvents();
+                refreshWeather(false);
             }
             if (autoSync) {
                 log("[*] Auto health sync (every " + (syncIntervalMs / 60_000) + " min)");

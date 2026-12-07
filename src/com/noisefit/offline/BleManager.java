@@ -102,6 +102,8 @@ public class BleManager {
         void onMusicQuit();
         /** Watch sent REQUEST_MUSIC_STATE (id 192) — push the current player state. */
         void onMusicStateRequest();
+        /** Watch sent REQUEST_WEATHER (id 130) — push a fresh forecast. */
+        void onWeatherRequest();
         /** Watch sent WEAR_SEND_FIND_PHONE (id 160); mode 0 = FIND_START, 1 = FIND_STOP. */
         void onFindPhone(int mode);
         /** Watch sent SEND_QUICK_REPLY_MESSAGE (id 183) — a canned reply the user tapped. */
@@ -831,9 +833,9 @@ public class BleManager {
                 break;
             }
             case 130:
-                // No internet permission, so there is no real forecast to send. Pushing the old
-                // hardcoded probe values would show fake weather on the watch; stay silent.
-                logi("[*] Watch requests weather (id:130) — offline build has no forecast source");
+                // The watch wants a forecast. The service fetches one (or replays its cache).
+                logi("[*] Watch requests weather (id:130)");
+                if (listener != null) listener.onWeatherRequest();
                 break;
             case 160: {
                 // SEWear.micro_function(12).find_phone_mode(1); SEFindPhoneMode: 0=START 1=STOP
@@ -1459,10 +1461,18 @@ public class BleManager {
         sendApricotPacket(NoiseProtocol.makeAppNotification(appToken, pageName, title, text, title));
     }
 
-    /** Push the daily forecast: SEWear{id:129}. Static offline values. */
-    public void sendWeather() {
-        logi("[*] Push weather forecast -> id:129");
-        sendApricotPacket(NoiseProtocol.makeWeatherPush("Local", 28, 22, 31, 55, 1, "Clear"));
+    /** Push a real daily forecast: SEWear{id:129}. Values come from {@link WeatherProvider}. */
+    public void pushWeather(String city, int nowTemp, int lowTemp, int highTemp,
+                            int humidity, int weatherId, String weatherName) {
+        logi("[*] Push weather forecast -> id:129 " + city + " " + nowTemp + "C " + weatherName);
+        sendApricotPacket(NoiseProtocol.makeWeatherPush(
+                city, nowTemp, lowTemp, highTemp, humidity, weatherId, weatherName));
+    }
+
+    /** Push the hour-by-hour list: SEWear{id:128}. This feeds the watch's main weather tile. */
+    public void pushHourlyWeather(String city, java.util.List<NoiseProtocol.HourEntry> hours) {
+        logi("[*] Push hourly weather -> id:128 " + city + " (" + hours.size() + " hours)");
+        sendApricotPacket(NoiseProtocol.makeHourlyWeatherPush(city, hours));
     }
 
     /** Push music player state: SEWear{id:195}. */

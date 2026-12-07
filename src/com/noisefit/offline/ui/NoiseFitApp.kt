@@ -106,11 +106,12 @@ data class Actions(
     val setSleepGoalMin: (Int) -> Unit = {},
     val setStandGoal: (Int) -> Unit = {},
     val testReminder: (String) -> Unit = {},
-    val showEvents: () -> Unit = {},
+    val setCustomReminder: (String, Int, Int, Int, Boolean) -> Unit = { _, _, _, _, _ -> },
+    val clearCustomReminder: () -> Unit = {},
+    val sendWeather: () -> Unit = {},
     val syncTime: () -> Unit = {},
     val clearWatchData: () -> Unit = {},
     val clearAppData: () -> Unit = {},
-    val ringPhone: () -> Unit = {},
     val pushQuickReplies: () -> Unit = {},
     val resetQuickReplies: () -> Unit = {},
     val setQuickReplies: (List<String>) -> Unit = {},
@@ -552,13 +553,18 @@ private fun QuickActionsCard(actions: Actions) {
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SoftButton("Sync health", actions.sync, Modifier.weight(1f))
-            SoftButton("Find watch", actions.findWatch, Modifier.weight(1f))
+            SoftButton("Ring watch", actions.findWatch, Modifier.weight(1f))
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SoftButton("Device info", actions.fetchInfo, Modifier.weight(1f))
             SoftButton("Watch dials", actions.faces, Modifier.weight(1f))
         }
+        Spacer(Modifier.height(10.dp))
+        SoftButton("Push weather now", actions.sendWeather, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        Text("Ring watch vibrates it, so you can find it when it is nearby.",
+            style = MaterialTheme.typography.bodySmall, color = CmfOnSurfaceVariant)
     }
 }
 
@@ -864,7 +870,7 @@ private fun DeviceScreen(state: LinkState, actions: Actions) {
                         },
                         Modifier.weight(1f),
                     )
-                    SoftButton("Find watch", actions.findWatch, Modifier.weight(1f))
+                    SoftButton("Ring watch", actions.findWatch, Modifier.weight(1f))
                 }
                 Spacer(Modifier.height(6.dp))
                 SoftButton("Sync watch time", actions.syncTime, Modifier.fillMaxWidth())
@@ -978,8 +984,9 @@ private fun DeviceScreen(state: LinkState, actions: Actions) {
                 Text("Reminders", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Rules run on the phone and arrive as notifications. Wind down is also " +
-                        "scheduled on the watch itself.",
+                    "Built-ins repeat on the phone and arrive as notifications while the watch " +
+                        "is connected. A custom reminder can work the same way, or be armed at " +
+                        "a fixed time on the watch itself.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -990,11 +997,9 @@ private fun DeviceScreen(state: LinkState, actions: Actions) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(reminder.label, style = MaterialTheme.typography.titleMedium)
-                            if (reminder.id == "sleep") {
-                                Text("at ${hourLabel(state.sleepHour)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = CmfOnSurfaceVariant)
-                            }
+                            Text(reminder.detail,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CmfOnSurfaceVariant)
                         }
                         TextButton(onClick = { actions.testReminder(reminder.id) }) {
                             Text("Test", color = RingOrange)
@@ -1012,7 +1017,7 @@ private fun DeviceScreen(state: LinkState, actions: Actions) {
                 if (state.reminders.any { it.id == "sleep" && it.enabled }) {
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Wind-down hour", style = MaterialTheme.typography.bodyMedium,
+                        Text("Bedtime hour", style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f))
                         TextButton(onClick = {
                             actions.setSleepHour(((state.sleepHour + 23) % 24))
@@ -1025,9 +1030,126 @@ private fun DeviceScreen(state: LinkState, actions: Actions) {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SoftButton("Ring my phone", actions.ringPhone, Modifier.weight(1f))
-                    SoftButton("Watch alarms", actions.showEvents, Modifier.weight(1f))
+                HorizontalDivider(color = CmfSurfaceHigh)
+                Spacer(Modifier.height(10.dp))
+                Text("CUSTOM REMINDER", style = MaterialTheme.typography.labelSmall,
+                    color = CmfOnSurfaceVariant)
+                var customText by remember(state.customReminderText) {
+                    mutableStateOf(state.customReminderText)
+                }
+                var customMinutes by remember(state.customReminderMinutes) {
+                    mutableStateOf(state.customReminderMinutes.toString())
+                }
+                var fixedTime by remember(state.customReminderHour) {
+                    mutableStateOf(state.customReminderHour >= 0)
+                }
+                var customHour by remember(state.customReminderHour) {
+                    mutableStateOf(if (state.customReminderHour >= 0) state.customReminderHour else 22)
+                }
+                var customMinute by remember(state.customReminderMinute) {
+                    mutableStateOf(state.customReminderMinute)
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { customText = it.take(50) },
+                    placeholder = { Text("e.g. Take medication") },
+                    singleLine = true,
+                    shape = SoftShape,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { fixedTime = false }) {
+                        Text(if (!fixedTime) "● Repeat" else "○ Repeat",
+                            color = if (!fixedTime) RingOrange else CmfOnSurfaceVariant)
+                    }
+                    TextButton(onClick = { fixedTime = true }) {
+                        Text(if (fixedTime) "● At a time" else "○ At a time",
+                            color = if (fixedTime) RingOrange else CmfOnSurfaceVariant)
+                    }
+                }
+                if (fixedTime) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Hour", style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = { customHour = (customHour + 23) % 24 }) {
+                            Text("−", color = RingOrange)
+                        }
+                        Text(hourLabel(customHour),
+                            style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { customHour = (customHour + 1) % 24 }) {
+                            Text("+", color = RingOrange)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Minute", style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = { customMinute = (customMinute + 55) % 60 }) {
+                            Text("−", color = RingOrange)
+                        }
+                        Text(String.format(Locale.US, "%02d", customMinute),
+                            style = MaterialTheme.typography.titleMedium)
+                        TextButton(onClick = { customMinute = (customMinute + 5) % 60 }) {
+                            Text("+", color = RingOrange)
+                        }
+                    }
+                    Text("Fixed-time reminders live on the watch, so they fire even when the " +
+                            "phone is away. The watch stores a limited number of them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CmfOnSurfaceVariant)
+                } else {
+                    OutlinedTextField(
+                        value = customMinutes,
+                        onValueChange = { customMinutes = it.filter { c -> c.isDigit() }.take(4) },
+                        label = { Text("Repeat every (minutes)") },
+                        singleLine = true,
+                        shape = SoftShape,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SoftButton("Save", {
+                        val minutes = customMinutes.toIntOrNull() ?: 120
+                        if (customText.isNotBlank()) {
+                            actions.setCustomReminder(
+                                customText,
+                                minutes,
+                                if (fixedTime) customHour else -1,
+                                customMinute,
+                                true,
+                            )
+                        }
+                    })
+                    if (state.customReminderText.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        SoftButton("Test", {
+                            actions.testReminder("custom")
+                        })
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = actions.clearCustomReminder) {
+                            Text("Remove", color = CmfError)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = CmfSurfaceHigh)
+                Spacer(Modifier.height(8.dp))
+                Text("FROM THE PHONE", style = MaterialTheme.typography.labelSmall,
+                    color = CmfOnSurfaceVariant)
+                Text(
+                    if (state.nextAlarm.isEmpty()) "No alarm in the clock app."
+                    else "Next alarm ${state.nextAlarm} — also armed on the watch.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text("Timers stay in the clock app; Android only exposes the next alarm.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CmfOnSurfaceVariant)
+                if (state.weather.isNotEmpty()) {
+                    Text("Weather ${state.weather} — pushed on connect and refresh.",
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 if (state.watchEvents.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
@@ -1181,21 +1303,23 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("FILTERS", style = MaterialTheme.typography.labelSmall,
+                Text("SHOW ON WATCH", style = MaterialTheme.typography.labelSmall,
                     color = CmfOnSurfaceVariant)
-                FilterRow("Promotions", state.allowPromotions) {
+                Text("Only the text is sent; the watch has no categories. Off = drop it on the phone.",
+                    style = MaterialTheme.typography.bodySmall)
+                FilterRow("Promotions", "Android marks it as marketing", state.allowPromotions) {
                     actions.setFilter("allowPromotions", it)
                 }
-                FilterRow("Social", state.allowSocial) {
+                FilterRow("Social", "People, not shops", state.allowSocial) {
                     actions.setFilter("allowSocial", it)
                 }
-                FilterRow("Ongoing", state.allowOngoing) {
-                    actions.setFilter("allowOngoing", it)
-                }
-                FilterRow("Group summaries", state.allowGroupSummary) {
+                FilterRow("Group summaries", "The “3 new messages” rollup", state.allowGroupSummary) {
                     actions.setFilter("allowGroupSummary", it)
                 }
-                FilterRow("Low priority", state.allowLowPriority) {
+                FilterRow("Ongoing", "Navigation, uploads, progress bars", state.allowOngoing) {
+                    actions.setFilter("allowOngoing", it)
+                }
+                FilterRow("Low priority", "Apps asking to stay quiet", state.allowLowPriority) {
                     actions.setFilter("allowLowPriority", it)
                 }
             }
@@ -1349,7 +1473,7 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
 
         item {
             Text(
-                "NoiseFit Offline 1.2.0 · APRICOT protocol · no internet permission",
+                "NoiseFit Offline 1.2.0 · APRICOT protocol · weather via Open-Meteo",
                 style = MaterialTheme.typography.labelMedium,
                 color = CmfOnSurfaceVariant,
             )
@@ -1472,11 +1596,13 @@ private fun QuickReplyField(
 }
 
 @Composable
-private fun FilterRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun FilterRow(label: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyMedium,
-            color = CmfOnSurface, modifier = Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = CmfOnSurface)
+            Text(hint, style = MaterialTheme.typography.labelSmall, color = CmfOnSurfaceVariant)
+        }
         Switch(
             checked = checked,
             onCheckedChange = onChange,

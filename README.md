@@ -1,10 +1,11 @@
 # NoiseFit Offline Companion (Standalone Hardware App)
 
-**100% Offline • Zero Telemetry • Zero Account Required • Direct Hardware BLE Control**
+**Offline-First • Zero Telemetry • Zero Account Required • Direct Hardware BLE Control**
 
 A clean-room companion app for Noise smartwatches, written against the reverse-engineered
 **APRICOT** BLE protocol. It pairs, controls and reads the watch with **no official app, no
-account, no cloud** and **no INTERNET permission declared**.
+account, no cloud**. The only network use is a direct, keyless Open-Meteo lookup for the
+weather tile; nothing is sent anywhere else and no telemetry or account exists.
 
 - **Package:** `com.noisefit.offline` — **Version:** 1.2.0
 - **Footprint:** ~8.6 MB debug APK with the Jetpack Compose UI; the protocol/service core is
@@ -52,7 +53,7 @@ need two varint bytes (`08 AC 02` = 300), so they must be varint-decoded, never 
 | Find watch (vibrate) | 161 | ✅ acked |
 | Fitness data index + archive sync | 112 / 113 / 115 | ✅ 10-14 datasets per sync, decoded into the snapshot and history |
 | Notification push (manual + forwarder) | 179 / 178 | ✅ confirmed on the watch screen; app + system paths, filters, quick replies |
-| Weather push | 129 / 130 | manual push works; auto-push disabled because the offline build has no forecast source |
+| Weather push | 128 / 129 / 130 | ✅ live Open-Meteo forecast (hourly + daily), location-aware; watch requests answered |
 | **Watch → phone music control** | **193** | ✅ ✅ PLAY/PAUSE/PREV/NEXT/VOLUME applied to the live player, state echoed back |
 | Watch music-state request / panel quit | 192 / 194 | ✅ |
 | Music state push | 195 | ✅ acked |
@@ -171,10 +172,13 @@ Protocol behaviour is unchanged from the console:
 - **Debug logging** is off by default and opt-in from Settings. When off, the BLE/service layers
   skip logcat and the in-memory ring entirely; when on, the log view holds the last 400 lines.
 - **Reminders** are phone-side rules delivered over the notification path, so they work on a
-  firmware whose own reminder settings are `NOT_SUPPORT`. Wind-down is additionally written to
-  the watch's event list (id 212), so it fires even with the phone away.
-- **Weather** is not pushed automatically: the build has no internet permission, and sending
-  the old hardcoded probe values would put fake weather on the watch.
+  firmware whose own reminder settings are `NOT_SUPPORT`. One custom reminder can repeat on the
+  phone or be given a fixed time, in which case it is written to the watch's event list (id 212)
+  so it fires with the phone away. The next alarm from the phone's clock app is mirrored the same
+  way (Android exposes only the next alarm, not the full list or timers).
+- **Weather** is fetched from Open-Meteo using the phone's last known location (reverse-geocoded
+  to a city name, with an IP fallback), then pushed as id 128 (hourly) and 129 (daily) on connect,
+  on request, and at most every 45 minutes. Values are real; nothing is hardcoded.
 
 **Known limitations**
 - Sleep **stage breakdown** is shown for the latest night (held in the live snapshot), but it is

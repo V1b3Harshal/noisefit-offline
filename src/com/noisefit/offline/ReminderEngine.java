@@ -130,6 +130,8 @@ public final class ReminderEngine {
          * only holds a few and they are fixed-date, so only time-based rules can use them.
          */
         public int scheduledHour = -1;
+        /** Minute of {@link #scheduledHour}; ignored by interval rules. */
+        public int scheduledMinute = 0;
 
         public Reminder(String id, Kind kind, boolean enabled, int intervalMinutes, String message) {
             this.id = id;
@@ -229,14 +231,15 @@ public final class ReminderEngine {
                     if (sinceMin < 20 * 60) break;              // once per day
                     String label = snap.sleepLabel();
                     String text = label.isEmpty()
-                            ? "Time to wind down"
-                            : "Time to wind down — you slept " + label + " last night";
+                            ? "Bedtime"
+                            : "Bedtime — you slept " + label + " last night";
                     out.add(new Due(r, APP_LABEL, text));
                     break;
                 }
 
                 case CUSTOM:
                     if (r.message == null || r.message.isEmpty()) break;
+                    if (r.scheduledHour >= 0) break;   // fixed-time rule: the watch fires it
                     if (!active || sinceMin < r.intervalMinutes) break;
                     out.add(new Due(r, APP_LABEL, r.message));
                     break;

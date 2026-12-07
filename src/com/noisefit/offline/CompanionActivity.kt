@@ -68,7 +68,11 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
         setSleepGoalMin = { minutes -> onLink { it.setSleepGoalMin(minutes) } },
         setStandGoal = { hours -> onLink { it.setStandGoal(hours) } },
         testReminder = { id -> onLink { it.testReminder(id) } },
-        showEvents = { onLink { it.showWatchEvents() } },
+        setCustomReminder = { text, minutes, atHour, atMinute, enabled ->
+            onLink { it.setCustomReminder(text, minutes, atHour, atMinute, enabled) }
+        },
+        clearCustomReminder = { onLink { it.clearCustomReminder() } },
+        sendWeather = { onLink { it.sendWeather() } },
         syncTime = { onLink { it.syncTime() } },
         clearWatchData = { onLink { it.clearWatchData() } },
         clearAppData = {
@@ -76,7 +80,6 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
             // The service stops itself; finish so the next launch binds a clean instance.
             finishAffinity()
         },
-        ringPhone = { onLink { it.triggerFindPhone(true) } },
         pushQuickReplies = { onLink { it.pushQuickReplies() } },
         resetQuickReplies = { onLink { it.resetQuickReplies() } },
         setQuickReplies = { replies -> onLink { it.setQuickReplies(replies) } },
@@ -191,6 +194,8 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
             state.addLog("[*] Link service not bound yet — queued")
         } else {
             block(link)
+            // Settings changes have no callback of their own; re-read so the UI shows them.
+            state.refresh(link)
         }
     }
 

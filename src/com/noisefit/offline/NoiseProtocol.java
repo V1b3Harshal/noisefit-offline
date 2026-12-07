@@ -465,6 +465,78 @@ public class NoiseProtocol {
         return wear.toByteArray();
     }
 
+    /** One hour of HOURLY_WEATHER (id 128); the watch renders the list from now onwards. */
+    public static final class HourEntry {
+        public int now, low, high, humidity, weatherId, rainProb, uv, visibility;
+        public String name;
+
+        public HourEntry(int now, int low, int high, int humidity, int weatherId,
+                         String name, int rainProb, int uv, int visibility) {
+            this.now = now;
+            this.low = low;
+            this.high = high;
+            this.humidity = humidity;
+            this.weatherId = weatherId;
+            this.name = name;
+            this.rainProb = rainProb;
+            this.uv = uv;
+            this.visibility = visibility;
+        }
+    }
+
+    /**
+     * HOURLY_WEATHER (SEWear id=128) — the watch's main weather tile reads this one; the daily
+     * list alone leaves it showing "unknown" until an hourly update arrives.
+     */
+    public static byte[] makeHourlyWeatherPush(String city, java.util.List<HourEntry> hours) {
+        Calendar c = Calendar.getInstance();
+
+        PbWriter time = new PbWriter();
+        time.writeInt32(1, c.get(Calendar.YEAR));
+        time.writeInt32(2, c.get(Calendar.MONTH) + 1);
+        time.writeInt32(3, c.get(Calendar.DAY_OF_MONTH));
+        time.writeInt32(4, c.get(Calendar.HOUR_OF_DAY));
+        time.writeInt32(5, c.get(Calendar.MINUTE));
+        time.writeInt32(6, c.get(Calendar.SECOND));
+
+        PbWriter wid = new PbWriter();
+        wid.writeSubMessage(1, time.toByteArray());
+        wid.writeString(2, city != null ? city : "");
+        wid.writeString(3, city != null ? city : "");
+
+        PbWriter list = new PbWriter();
+        if (hours != null) {
+            for (HourEntry h : hours) {
+                PbWriter data = new PbWriter();
+                data.writeInt32(1, h.now);
+                data.writeInt32(2, h.low);
+                data.writeInt32(3, h.high);
+                data.writeInt32(4, h.humidity);
+                data.writeInt32(5, h.weatherId);
+                data.writeString(6, h.name != null ? h.name : "");
+                data.writeInt32(7, 0);                              // wind speed
+                data.writeInt32(8, 0);                              // wind info
+                data.writeInt32(9, h.rainProb);
+                data.writeInt32(10, h.uv);
+                data.writeInt32(11, 0);                             // wind power
+                data.writeInt32(12, h.visibility);
+                list.writeSubMessage(1, data.toByteArray());
+            }
+        }
+
+        PbWriter hourly = new PbWriter();
+        hourly.writeSubMessage(1, wid.toByteArray());
+        hourly.writeSubMessage(2, list.toByteArray());
+
+        PbWriter weather = new PbWriter();
+        weather.writeSubMessage(1, hourly.toByteArray());           // hourly_weather
+
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, 128);
+        wear.writeSubMessage(10, weather.toByteArray());            // SEWear.weather
+        return wear.toByteArray();
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /** Format byte array to upper-case Hex string. */

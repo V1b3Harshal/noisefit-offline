@@ -12,6 +12,7 @@ import com.noisefit.offline.NotificationForwarder
 import com.noisefit.offline.ReminderEngine
 import com.noisefit.offline.Trends
 import com.noisefit.offline.WatchLinkService
+import java.util.Locale
 
 /** Immutable view of the watch's latest numbers, safe to read from Compose. */
 data class Vitals(
@@ -44,7 +45,13 @@ data class ScanItem(
 
 data class Face(val id: String, val current: Boolean)
 
-data class Reminder(val id: String, val label: String, val enabled: Boolean)
+data class Reminder(
+    val id: String,
+    val label: String,
+    val enabled: Boolean,
+    val detail: String = "",
+    val fromWatch: Boolean = false,
+)
 
 /**
  * UI-side snapshot of {@link WatchLinkService}. Writes happen on the main thread; Compose
@@ -72,6 +79,14 @@ class LinkState {
     var sleepGoalMin by mutableStateOf(480)
     var standGoal by mutableStateOf(12)
     var debugLogging by mutableStateOf(false)
+    /** "Wed 07:30" from AlarmManager, empty when the clock app has no pending alarm. */
+    var nextAlarm by mutableStateOf("")
+    var weather by mutableStateOf("")
+    var customReminderText by mutableStateOf("")
+    var customReminderMinutes by mutableStateOf(120)
+    var customReminderHour by mutableStateOf(-1)
+    var customReminderMinute by mutableStateOf(0)
+    var customReminderEnabled by mutableStateOf(false)
 
     var notifyAccess by mutableStateOf(false)
     var forwarding by mutableStateOf(true)
@@ -126,13 +141,22 @@ class LinkState {
         quickReplies = service.quickReplies()
         watchEvents = service.watchEvents()
         reminders = service.reminderRules().map {
-            Reminder(it.id, reminderLabel(it), it.enabled)
+            Reminder(it.id, reminderLabel(it), it.enabled, reminderDetail(it),
+                it.kind == ReminderEngine.Kind.CUSTOM && it.scheduledHour >= 0)
         }
         sleepHour = service.getSleepTargetHour()
         stepGoal = service.stepGoal
         sleepGoalMin = service.sleepGoalMin
         standGoal = service.standGoal
         debugLogging = service.isDebugLogging
+        nextAlarm = service.nextPhoneAlarmLabel()
+        weather = service.weatherSummary()
+        val custom = service.reminderRules().firstOrNull { it.id == "custom" }
+        customReminderText = custom?.message ?: ""
+        customReminderMinutes = custom?.intervalMinutes ?: 120
+        customReminderHour = custom?.scheduledHour ?: -1
+        customReminderMinute = custom?.scheduledMinute ?: 0
+        customReminderEnabled = custom?.enabled ?: false
         notifyPathSystem = WatchLinkService.useSystemNotificationPath()
     }
 
@@ -150,9 +174,22 @@ class LinkState {
         ReminderEngine.Kind.MOVE -> "Move"
         ReminderEngine.Kind.WATER -> "Drink water"
         ReminderEngine.Kind.STAND -> "Stand up"
-        ReminderEngine.Kind.SLEEP -> "Wind down"
+        ReminderEngine.Kind.SLEEP -> "Bedtime"
         ReminderEngine.Kind.CUSTOM -> r.message ?: "Custom"
         else -> r.id
+    }
+
+    /** One-line "when" under a reminder, so the rules are readable without guesswork. */
+    private fun reminderDetail(r: ReminderEngine.Reminder): String = when {
+        r.kind == ReminderEngine.Kind.CUSTOM && r.scheduledHour >= 0 ->
+            String.format(Locale.US, "At %02d:%02d · fires on the watch",
+                r.scheduledHour, r.scheduledMinute)
+        r.kind == ReminderEngine.Kind.CUSTOM ->
+            "Every ${r.intervalMinutes} min · phone notification"
+        r.kind == ReminderEngine.Kind.SLEEP -> "Fires at the bedtime hour below · also on the watch"
+        r.intervalMinutes == 60 -> "Every hour · phone notification"
+        r.intervalMinutes > 0 -> "Every ${r.intervalMinutes} min · phone notification"
+        else -> ""
     }
 
     private fun pick(live: Int, stored: Int?): Int = if (live >= 0) live else stored ?: -1
