@@ -86,6 +86,12 @@ public class WearDecodeTest {
         long now = System.currentTimeMillis() / 1000;
         assertTrue("time sync epoch is current",
                 Math.abs(epochFromTimeSync(timeSync) - now) < 120);
+        // SETimeSet.offset is sint32: decode the zigzag back and compare with the real zone.
+        long wireOffset = offsetWireFromTimeSync(timeSync);
+        int decodedOffset = (int) ((wireOffset >>> 1) ^ -(wireOffset & 1));
+        int expectedOffset = java.util.TimeZone.getDefault()
+                .getOffset(System.currentTimeMillis()) / (15 * 60 * 1000);
+        assertEquals("time sync offset is zigzag sint32", expectedOffset, decodedOffset);
 
         // ---------------------------------------------------------------- id decoding
         assertEquals("id 300 needs a 2-byte varint", 300, Wear.messageId(hex("08AC02")));
@@ -186,6 +192,31 @@ public class WearDecodeTest {
             }
         }
         return -1;
+    }
+
+    /** Raw wire value of SESystemTime.time_set.offset (field 2), still zigzag-encoded. */
+    private static long offsetWireFromTimeSync(byte[] payload) {
+        PbReader wear = new PbReader(payload);
+        while (wear.hasMore()) {
+            PbReader.Field f = wear.nextField();
+            if (f == null) break;
+            if (f.number == Wear.F_SYSTEM_TIME) {
+                PbReader sysTime = new PbReader(f.rawBytes);
+                while (sysTime.hasMore()) {
+                    PbReader.Field g = sysTime.nextField();
+                    if (g == null) break;
+                    if (g.number == 1) {
+                        PbReader timeSet = new PbReader(g.rawBytes);
+                        while (timeSet.hasMore()) {
+                            PbReader.Field h = timeSet.nextField();
+                            if (h == null) break;
+                            if (h.number == 2) return h.varintValue;
+                        }
+                    }
+                }
+            }
+        }
+        return Long.MIN_VALUE;
     }
 
     private static byte[] hex(String s) {

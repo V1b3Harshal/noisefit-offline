@@ -181,6 +181,12 @@ public class NotificationForwarder extends NotificationListenerService {
                 .edit().putBoolean(key, value).apply();
         filterCfg = null;                 // drop the cache so the new rule takes effect at once
     }
+
+    /** Wipe forwarding switches and filters, e.g. when the user erases app data. */
+    public static void clearPrefs(Context ctx) {
+        ctx.getSharedPreferences(FILTER_PREFS, Context.MODE_PRIVATE).edit().clear().apply();
+        filterCfg = null;
+    }
     // volatile + invalidated on every change: caching this without invalidation meant a newly set
     // blocklist was never picked up until the process restarted.
     private static volatile NotificationFilter.Config filterCfg;

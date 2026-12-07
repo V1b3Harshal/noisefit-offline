@@ -210,6 +210,7 @@ public class BleManager {
     public BleManager(Context context, BleListener listener) {
         this.context = context;
         this.listener = listener;
+        Diagnostics.init(context);
         for (int i = 0; i < inbound.length; i++) inbound[i] = new Inbound();
         this.prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         this.lastKey = prefs.getString(PREF_BIND_KEY, null);
@@ -258,6 +259,7 @@ public class BleManager {
     }
 
     private void logi(String msg) {
+        if (!Diagnostics.enabled()) return;      // opt-in only: no logcat, no UI ring, no work
         Log.i(TAG, msg);
         mainHandler.post(() -> listener.onLog(msg));
     }
@@ -1189,6 +1191,28 @@ public class BleManager {
     /** Latest health figures, updated by the sync; read by the reminder engine. */
     public HealthSnapshot getHealthSnapshot() {
         return snapshot;
+    }
+
+    /** Drop every figure and cached watch list (used when the user erases app data). */
+    public void resetCachedData() {
+        snapshot.reset();
+        watchFaces.clear();
+        quickReplies.clear();
+        watchEvents.clear();
+        lastFaceRequest = null;
+    }
+
+    /** Push the phone's current clock and timezone: SEWear{id:48}. */
+    public void syncTime() {
+        logi("[*] Sync watch time -> id:48");
+        sendApricotPacket(NoiseProtocol.makeApricotTimeSync());
+    }
+
+    /** Ask for the dials, replies and alarms again after a reset or reconnect. */
+    public void refreshLists() {
+        fetchWatchFaceList();
+        fetchQuickReplies();
+        fetchEvents();
     }
 
     /** Fold one arrived dataset into the snapshot. Values are relative, not clinical. */

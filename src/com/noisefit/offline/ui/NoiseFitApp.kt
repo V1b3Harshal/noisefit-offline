@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -95,8 +96,14 @@ data class Actions(
     val setFace: (String) -> Unit = {},
     val toggleReminder: (String, Boolean) -> Unit = { _, _ -> },
     val setSleepHour: (Int) -> Unit = {},
+    val setStepGoal: (Int) -> Unit = {},
+    val setSleepGoalMin: (Int) -> Unit = {},
+    val setStandGoal: (Int) -> Unit = {},
     val testReminder: (String) -> Unit = {},
     val showEvents: () -> Unit = {},
+    val syncTime: () -> Unit = {},
+    val clearWatchData: () -> Unit = {},
+    val clearAppData: () -> Unit = {},
     val ringPhone: () -> Unit = {},
     val pushQuickReplies: () -> Unit = {},
     val showQuickReplies: () -> Unit = {},
@@ -106,6 +113,7 @@ data class Actions(
     val testNotification: () -> Unit = {},
     val openConsole: () -> Unit = {},
     val notificationAccess: () -> Unit = {},
+    val setDebugLogging: (Boolean) -> Unit = {},
     val clearLogs: () -> Unit = {},
 )
 
@@ -288,7 +296,7 @@ private fun TodayScreen(state: LinkState, actions: Actions) {
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item { ActivityRingsCard(v) }
+        item { ActivityRingsCard(v, state.stepGoal, state.sleepGoalMin, state.standGoal) }
         item { VitalsGlance(state) }
         item { SecondaryVitals(v) }
         item { QuickActionsCard(actions) }
@@ -297,14 +305,11 @@ private fun TodayScreen(state: LinkState, actions: Actions) {
 }
 
 @Composable
-private fun ActivityRingsCard(v: Vitals) {
-    val stepGoal = 6000
-    val sleepGoal = 480
-    val standGoal = 12
+private fun ActivityRingsCard(v: Vitals, stepGoal: Int, sleepGoalMin: Int, standGoal: Int) {
     val rings = listOf(
         (v.steps.toFloat() / stepGoal).coerceIn(0f, 1f) to RingOrange,
         (v.standing.toFloat() / standGoal).coerceIn(0f, 1f) to RingGreen,
-        (v.sleepMin.toFloat() / sleepGoal).coerceIn(0f, 1f) to RingPurple,
+        (v.sleepMin.toFloat() / sleepGoalMin).coerceIn(0f, 1f) to RingPurple,
     )
     val completed = rings.map { it.first }.average()
 
@@ -341,8 +346,9 @@ private fun ActivityRingsCard(v: Vitals) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             RingTile("STEPS", if (v.steps >= 0) fmt(v.steps) else "—", "/ $stepGoal", RingOrange, Modifier.weight(1f))
-            RingTile("SLEEP", Trends.duration(v.sleepMin), "/ 8h", RingGreen, Modifier.weight(1f))
-            RingTile("STAND", if (v.standing >= 0) "${v.standing}" else "—", "/ 12 hrs",
+            RingTile("SLEEP", Trends.duration(v.sleepMin), "/ ${Trends.duration(sleepGoalMin)}",
+                RingGreen, Modifier.weight(1f))
+            RingTile("STAND", if (v.standing >= 0) "${v.standing}" else "—", "/ $standGoal hrs",
                 RingPurple, Modifier.weight(1f))
         }
 
@@ -462,11 +468,11 @@ private fun VitalsGlance(state: LinkState) {
                 label = "SLEEP",
                 accent = SleepPurple,
                 big = Trends.duration(v.sleepMin),
-                unit = "/ 8h",
+                unit = "/ ${Trends.duration(state.sleepGoalMin)}",
                 caption = sleepVerdict(v.sleepScore),
                 spark = state.days.map { it.sleepMin },
                 sparkColor = SleepPurple,
-                progress = (v.sleepMin.toFloat() / 480f).coerceIn(0f, 1f),
+                progress = (v.sleepMin.toFloat() / state.sleepGoalMin).coerceIn(0f, 1f),
             )
         }
     }
@@ -815,6 +821,8 @@ private fun DeviceScreen(state: LinkState, actions: Actions) {
                     )
                     SoftButton("Find watch", actions.findWatch, Modifier.weight(1f))
                 }
+                Spacer(Modifier.height(6.dp))
+                SoftButton("Sync watch time", actions.syncTime, Modifier.fillMaxWidth())
             }
         }
 
@@ -1046,6 +1054,32 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
 
         item {
             CmfCard {
+                Text("Daily goals", style = MaterialTheme.typography.titleLarge)
+                Text("Rings and progress bars use these targets.",
+                    style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                GoalStepper(
+                    "Steps", fmt(state.stepGoal), "500 steps",
+                    { actions.setStepGoal(state.stepGoal - 500) },
+                    { actions.setStepGoal(state.stepGoal + 500) },
+                )
+                HorizontalDivider(color = CmfSurfaceHigh, modifier = Modifier.padding(vertical = 8.dp))
+                GoalStepper(
+                    "Sleep", Trends.duration(state.sleepGoalMin), "15 min",
+                    { actions.setSleepGoalMin(state.sleepGoalMin - 15) },
+                    { actions.setSleepGoalMin(state.sleepGoalMin + 15) },
+                )
+                HorizontalDivider(color = CmfSurfaceHigh, modifier = Modifier.padding(vertical = 8.dp))
+                GoalStepper(
+                    "Standing", "${state.standGoal} hrs", "1 hour",
+                    { actions.setStandGoal(state.standGoal - 1) },
+                    { actions.setStandGoal(state.standGoal + 1) },
+                )
+            }
+        }
+
+        item {
+            CmfCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Notifications", style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.weight(1f))
@@ -1154,6 +1188,77 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
             }
         }
 
+        item {
+            var confirmErase by remember { mutableStateOf(false) }
+            CmfCard {
+                Text("Reset", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Clear what this app stored. A full watch factory reset stays in the " +
+                        "watch's own Settings menu.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(10.dp))
+                SoftButton("Sync watch time", actions.syncTime, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                SoftButton("Clear watch alarms + quick replies", actions.clearWatchData,
+                    Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { confirmErase = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = PillShape,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, CmfError),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CmfError),
+                ) { Text("Erase phone data", fontWeight = FontWeight.SemiBold) }
+
+                if (confirmErase) {
+                    AlertDialog(
+                        onDismissRequest = { confirmErase = false },
+                        title = { Text("Erase phone data?") },
+                        text = {
+                            Text(
+                                "Deletes the pair key, health history, reminder settings, " +
+                                    "daily goals and notification filters. The watch keeps " +
+                                    "its binding, so re-enter its pair key to reconnect.",
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmErase = false
+                                actions.clearAppData()
+                            }) { Text("Erase", color = CmfError) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmErase = false }) { Text("Cancel") }
+                        },
+                    )
+                }
+            }
+        }
+
+        item {
+            CmfCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Debug logging", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Collects BLE and protocol details for troubleshooting. " +
+                                "Off means nothing is logged.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        checked = state.debugLogging,
+                        onCheckedChange = actions.setDebugLogging,
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = RingOrange,
+                            checkedThumbColor = Color.White,
+                        ),
+                    )
+                }
+            }
+        }
+
         item { SectionHeader("Log") }
         item { LogCard(state, actions) }
 
@@ -1175,7 +1280,9 @@ private fun LogCard(state: LinkState, actions: Actions) {
 
     CmfCard(padding = 14.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("${state.logs.size} ${if (state.logs.size == 1) "line" else "lines"}",
+            Text(
+                if (!state.debugLogging) "Debug logging is off"
+                else "${state.logs.size} ${if (state.logs.size == 1) "line" else "lines"}",
                 style = MaterialTheme.typography.labelMedium,
                 color = CmfOnSurfaceVariant, modifier = Modifier.weight(1f))
             TextButton(onClick = actions.clearLogs) { Text("Clear", color = RingOrange) }
@@ -1203,6 +1310,40 @@ private fun LogCard(state: LinkState, actions: Actions) {
 }
 
 // ---------------- shared bits ----------------
+
+@Composable
+private fun GoalStepper(
+    label: String,
+    value: String,
+    step: String,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.titleMedium)
+            Text(value, style = MaterialTheme.typography.bodySmall, color = CmfOnSurfaceVariant)
+            Text(step, style = MaterialTheme.typography.labelSmall, color = CmfOnSurfaceVariant)
+        }
+        OutlinedButton(
+            onClick = onMinus,
+            shape = CircleShape,
+            modifier = Modifier.size(42.dp),
+            contentPadding = PaddingValues(0.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CmfOutlineVariant),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = CmfOnSurface),
+        ) { Text("−", fontSize = 18.sp) }
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(
+            onClick = onPlus,
+            shape = CircleShape,
+            modifier = Modifier.size(42.dp),
+            contentPadding = PaddingValues(0.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CmfOutlineVariant),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = CmfOnSurface),
+        ) { Text("+", fontSize = 18.sp) }
+    }
+}
 
 @Composable
 private fun FilterRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {

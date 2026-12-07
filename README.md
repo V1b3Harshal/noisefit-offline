@@ -47,7 +47,7 @@ need two varint bytes (`08 AC 02` = 300), so they must be varint-decoded, never 
 |---|---|---|
 | Pairing from factory reset | 0 → 16 → 17 → 18 → 48 | ✅ QR screen cleared, watch bound, re-verified after restart |
 | Bind state, identity & firmware read | 17 echo | ✅ `SUCCESS`, `device_number=30049`, `serial=100000`, `fw=1.1.2` |
-| Time sync | 48 | ✅ acked (`err=0`) |
+| Time sync | 48 | ✅ acked (`err=0`); sent on connect and periodically, with a UTC timestamp + zigzag `sint32` timezone offset |
 | Device info / battery | 32 / 33 | ✅ acked |
 | Find watch (vibrate) | 161 | ✅ acked |
 | Fitness data index + archive sync | 112 / 113 / 115 | ✅ 10-14 datasets per sync, decoded into the snapshot and history |
@@ -82,7 +82,7 @@ experiments.
 ## 4. Test
 
 ```bash
-./test/run_tests.sh     # 101 checks across 9 suites on the JVM: encoders, envelope/id
+./test/run_tests.sh     # 296 checks across 9 suites on the JVM: encoders, envelope/id
                         # decoding, music commands, bind verdicts, fitness/trends/HRV/export
 ```
 
@@ -150,10 +150,12 @@ The launcher is `CompanionActivity`, a Material 3 shell with four tabs:
 3. **Device** — connect/disconnect, nearby scan, pair key + APRICOT bind, find watch, device
    info, watch-dial list with activate, reminder toggles (move / water / stand / wind-down)
    with hour stepper and per-rule test, ring-my-phone, and the watch's scheduled alarms.
-4. **Settings** — auto-reconnect, auto health sync, notification access status, a forwarding
-   master switch, delivery path (system-with-replies vs app), notification filters
-   (promotions / social / ongoing / group / low priority), quick-reply list, live log, and a
-   button that opens the classic console.
+4. **Settings** — auto-reconnect, auto health sync, editable daily goals (steps / sleep /
+   standing), notification access status, a forwarding master switch, delivery path
+   (system-with-replies vs app), notification filters (promotions / social / ongoing / group /
+   low priority), quick-reply list, a reset panel (sync watch time, clear watch alarms and
+   replies, erase all phone data), opt-in debug logging, the log view, and a button that opens
+   the classic console.
 
 Protocol behaviour is unchanged from the console:
 
@@ -163,6 +165,11 @@ Protocol behaviour is unchanged from the console:
   to the music channel, duplicates and group summaries are filtered (50/200 char limits).
 - **Music** is two-way: the watch panel drives the phone's active media session, and the phone
   pushes its state back after every command.
+- **Watch clock** is synced on every connection and on the auto-sync tick. The offset field is
+  a protobuf `sint32`, so it is zigzag-encoded; encoding it as a plain varint made the watch
+  decode +5:30 as +2:45.
+- **Debug logging** is off by default and opt-in from Settings. When off, the BLE/service layers
+  skip logcat and the in-memory ring entirely; when on, the log view holds the last 400 lines.
 - **Reminders** are phone-side rules delivered over the notification path, so they work on a
   firmware whose own reminder settings are `NOT_SUPPORT`. Wind-down is additionally written to
   the watch's event list (id 212), so it fires even with the phone away.

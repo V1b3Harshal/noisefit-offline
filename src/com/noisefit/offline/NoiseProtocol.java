@@ -85,8 +85,10 @@ public class NoiseProtocol {
         int offsetQuarters = TimeZone.getDefault()
                 .getOffset(System.currentTimeMillis()) / (15 * 60 * 1000);
         PbWriter timeSet = new PbWriter();
-        timeSet.writeInt32(1, (int) tsSec);                         // timestamp (int32 sec)
-        timeSet.writeInt32(2, offsetQuarters);                      // tz offset, 15-min units
+        timeSet.writeInt32(1, (int) tsSec);                         // timestamp (uint32 sec)
+        // SETimeSet.offset is sint32 (zigzag). A plain varint makes the watch decode e.g.
+        // +5:30 (22 quarters) as +2:45, so the clock lands hours off.
+        timeSet.writeSInt32(2, offsetQuarters);
         PbWriter sysTime = new PbWriter();
         sysTime.writeSubMessage(1, timeSet.toByteArray());          // SESystemTime.time_set
         PbWriter wear = new PbWriter();

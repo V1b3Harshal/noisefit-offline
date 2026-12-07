@@ -135,6 +135,15 @@ public class HealthStore extends SQLiteOpenHelper {
         return out;
     }
 
+    /** Delete every stored day, keeping the schema ready for the next sync. */
+    public void clear() {
+        try {
+            getWritableDatabase().delete(TABLE, null, null);
+        } catch (Exception e) {
+            // best-effort, same as writes
+        }
+    }
+
     /** How many days are stored. */
     public int count() {
         try {

@@ -68,6 +68,10 @@ class LinkState {
     var watchEvents by mutableStateOf<List<String>>(emptyList())
     var reminders by mutableStateOf<List<Reminder>>(emptyList())
     var sleepHour by mutableStateOf(23)
+    var stepGoal by mutableStateOf(6000)
+    var sleepGoalMin by mutableStateOf(480)
+    var standGoal by mutableStateOf(12)
+    var debugLogging by mutableStateOf(false)
 
     var notifyAccess by mutableStateOf(false)
     var forwarding by mutableStateOf(true)
@@ -125,6 +129,10 @@ class LinkState {
             Reminder(it.id, reminderLabel(it), it.enabled)
         }
         sleepHour = service.getSleepTargetHour()
+        stepGoal = service.stepGoal
+        sleepGoalMin = service.sleepGoalMin
+        standGoal = service.standGoal
+        debugLogging = service.isDebugLogging
         notifyPathSystem = WatchLinkService.useSystemNotificationPath()
     }
 

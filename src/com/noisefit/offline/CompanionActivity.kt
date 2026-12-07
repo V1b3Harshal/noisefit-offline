@@ -64,8 +64,18 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
         setFace = { id -> onLink { it.setWatchFace(id) } },
         toggleReminder = { id, enabled -> onLink { it.setReminderEnabled(id, enabled) } },
         setSleepHour = { hour -> onLink { it.setSleepTargetHour(hour) } },
+        setStepGoal = { goal -> onLink { it.setStepGoal(goal) } },
+        setSleepGoalMin = { minutes -> onLink { it.setSleepGoalMin(minutes) } },
+        setStandGoal = { hours -> onLink { it.setStandGoal(hours) } },
         testReminder = { id -> onLink { it.testReminder(id) } },
         showEvents = { onLink { it.showWatchEvents() } },
+        syncTime = { onLink { it.syncTime() } },
+        clearWatchData = { onLink { it.clearWatchData() } },
+        clearAppData = {
+            onLink { it.clearAppData() }
+            // The service stops itself; finish so the next launch binds a clean instance.
+            finishAffinity()
+        },
         ringPhone = { onLink { it.triggerFindPhone(true) } },
         pushQuickReplies = { onLink { it.pushQuickReplies() } },
         showQuickReplies = { onLink { it.showQuickReplies() } },
@@ -89,6 +99,11 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
         },
         notificationAccess = {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        },
+        setDebugLogging = { enabled ->
+            onLink { it.setDebugLogging(enabled) }
+            state.debugLogging = enabled
+            if (!enabled) state.logs.clear()
         },
         clearLogs = { state.logs.clear() },
     )

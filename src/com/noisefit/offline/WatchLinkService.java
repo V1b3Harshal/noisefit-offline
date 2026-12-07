@@ -113,8 +113,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         return true;
     }
 
-    /** Log a message to logcat and the service's log ring. */
+    /** Log a message to logcat and the service's log ring (debug logging only). */
     public static void log(String msg) {
+        if (!Diagnostics.enabled()) return;
         Log.i(TAG, msg);
         WatchLinkService s = instance;
         if (s != null) {
@@ -176,11 +177,13 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     public void onCreate() {
         super.onCreate();
         instance = this;
+        Diagnostics.init(this);
         createChannel();
         ble = new BleManager(this, this);
         replyTarget = null;
         registerReceiver(volumeReceiver, new IntentFilter(VOLUME_CHANGED_ACTION));
         initReminders();
+        initGoals();
         mainHandler.postDelayed(reminderTick, REMINDER_TICK_MS);
         mainHandler.postDelayed(syncTick, syncIntervalMs);
     }
@@ -263,6 +266,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     }
 
     private void logLine(String msg) {
+        if (!Diagnostics.enabled()) return;
         String line = "[" + DateFormat.format("HH:mm:ss", new Date()) + "] " + msg;
         synchronized (logRing) {
             logRing.addLast(line);
@@ -404,6 +408,66 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     /** Replace the watch's canned replies (id 182). */
     public void setQuickReplies(List<String> replies) {
         ble.setQuickReplies(replies);
+    }
+
+    public boolean isDebugLogging() {
+        return Diagnostics.isEnabled(this);
+    }
+
+    public void setDebugLogging(boolean on) {
+        Diagnostics.setEnabled(this, on);
+        log(on ? "[*] Debug logging ON" : "[*] Debug logging OFF");
+    }
+
+    /** Push the phone's clock and timezone now (id 48). */
+    public void syncTime() {
+        if (ble.getConnectionState() != BleManager.STATE_READY) {
+            log("[!] Time sync skipped — watch not ready");
+            return;
+        }
+        ble.syncTime();
+    }
+
+    /**
+     * Remove the data this app put on the watch: scheduled alarms and canned replies.
+     * Dials, activity history and settings on the watch itself are untouched; a full factory
+     * reset stays on the watch's own menu.
+     */
+    public void clearWatchData() {
+        log("[*] Clearing watch alarms and quick replies...");
+        ble.setEvents(new ArrayList<>());
+        ble.setQuickReplies(new ArrayList<>());
+        mainHandler.postDelayed(ble::fetchEvents, 1200);
+        mainHandler.postDelayed(ble::fetchQuickReplies, 1600);
+    }
+
+    /**
+     * Erase everything stored on the phone: pair key, health history, goals, reminder settings
+     * and notification filters. The watch keeps its binding until it is reset or unpaired.
+     */
+    public void clearAppData() {
+        log("[*] Erasing phone data...");
+        disconnect();
+        ble.clearBindKey();
+        ble.resetCachedData();
+        history().clear();
+        getSharedPreferences(GOAL_PREFS, MODE_PRIVATE).edit().clear().apply();
+        reminderPrefs().edit().clear().apply();
+        NotificationForwarder.clearPrefs(this);
+
+        // Reset the live copies too, so the UI is clean until the process restarts.
+        stepGoal = DEFAULT_STEP_GOAL;
+        sleepGoalMin = DEFAULT_SLEEP_GOAL_MIN;
+        standGoal = DEFAULT_STAND_GOAL;
+        sleepTargetHour = 23;
+        syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS;
+        autoSync = true;
+        reminderRules = ReminderEngine.defaultRules();
+        lastFiredMs.clear();
+        deviceLabel = null;
+        refreshNotification();
+        log("[+] Phone data erased — re-enter the pair key to reconnect");
+        stopSelf();
     }
 
     /** Wind-down reminder hour, or -1 when disabled. */
@@ -842,6 +906,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             // real options instead of "set quick replies in the app".
             ble.setQuickReplies(ReminderEngine.messagingReplies());
             syncWatchEvents();
+            // The bind handshake carries its own time sync, but it only runs on a successful
+            // bind. Sync again directly so a clock that drifted while disconnected catches up.
+            mainHandler.postDelayed(this::syncTime, 2200);
         }
         else if (state == BleManager.STATE_DISCONNECTED) {
             deviceLabel = null;
@@ -940,6 +1007,14 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private long syncIntervalMs = DEFAULT_SYNC_INTERVAL_MS;
     private boolean autoSync = true;
     private int sleepTargetHour = 23;
+
+    private static final String GOAL_PREFS = "goals";
+    private static final int DEFAULT_STEP_GOAL = 6000;
+    private static final int DEFAULT_SLEEP_GOAL_MIN = 480;
+    private static final int DEFAULT_STAND_GOAL = 12;
+    private int stepGoal = DEFAULT_STEP_GOAL;
+    private int sleepGoalMin = DEFAULT_SLEEP_GOAL_MIN;
+    private int standGoal = DEFAULT_STAND_GOAL;
     private boolean reminderViaSystemPath = true;
     private final Map<String, Long> lastFiredMs = new HashMap<>();
 
@@ -968,6 +1043,43 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
                 reminderRules.add(r);
             }
         }
+    }
+
+    private void initGoals() {
+        android.content.SharedPreferences p = getSharedPreferences(GOAL_PREFS, MODE_PRIVATE);
+        stepGoal = p.getInt("steps", DEFAULT_STEP_GOAL);
+        sleepGoalMin = p.getInt("sleepMin", DEFAULT_SLEEP_GOAL_MIN);
+        standGoal = p.getInt("stand", DEFAULT_STAND_GOAL);
+    }
+
+    public int getStepGoal() {
+        return stepGoal;
+    }
+
+    public int getSleepGoalMin() {
+        return sleepGoalMin;
+    }
+
+    public int getStandGoal() {
+        return standGoal;
+    }
+
+    public void setStepGoal(int goal) {
+        stepGoal = Math.max(1000, Math.min(50000, goal));
+        getSharedPreferences(GOAL_PREFS, MODE_PRIVATE).edit().putInt("steps", stepGoal).apply();
+        log("[*] Step goal -> " + stepGoal);
+    }
+
+    public void setSleepGoalMin(int minutes) {
+        sleepGoalMin = Math.max(240, Math.min(960, minutes));
+        getSharedPreferences(GOAL_PREFS, MODE_PRIVATE).edit().putInt("sleepMin", sleepGoalMin).apply();
+        log("[*] Sleep goal -> " + sleepGoalMin + " min");
+    }
+
+    public void setStandGoal(int hours) {
+        standGoal = Math.max(1, Math.min(24, hours));
+        getSharedPreferences(GOAL_PREFS, MODE_PRIVATE).edit().putInt("stand", standGoal).apply();
+        log("[*] Stand goal -> " + standGoal + " h");
     }
 
     private void persistReminders() {
@@ -1136,6 +1248,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private final Runnable syncTick = new Runnable() {
         @Override
         public void run() {
+            if (ble.getConnectionState() == BleManager.STATE_READY) {
+                ble.syncTime();           // clock drift / timezone changes while connected
+            }
             if (autoSync) {
                 log("[*] Auto health sync (every " + (syncIntervalMs / 60_000) + " min)");
                 ble.fetchHealth();

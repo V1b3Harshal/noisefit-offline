@@ -56,6 +56,31 @@ public final class HealthSnapshot {
     /** When this snapshot was last refreshed. */
     public long updatedAtMs = 0;
 
+    /** Forget every figure, e.g. after the user erases the app's data. */
+    public void reset() {
+        stepsThisHour = -1;
+        stepsToday = -1;
+        distanceToday = -1;
+        calorieToday = -1;
+        sleepDurationMin = -1;
+        sleepScore = -1;
+        sleepAwakeMin = sleepAwakePct = -1;
+        sleepLightMin = sleepLightPct = -1;
+        sleepDeepMin = sleepDeepPct = -1;
+        sleepRemMin = sleepRemPct = -1;
+        standingTotal = -1;
+        lastSpo2 = -1;
+        lastStress = -1;
+        hrvRmssd = -1;
+        hrvSdnn = -1;
+        hrvBeats = 0;
+        hrvNote = null;
+        batteryPct = -1;
+        hourBucket = -1;
+        day = null;
+        updatedAtMs = 0;
+    }
+
     /** True once any health sync has landed. */
     public boolean isPopulated() {
         return updatedAtMs > 0;

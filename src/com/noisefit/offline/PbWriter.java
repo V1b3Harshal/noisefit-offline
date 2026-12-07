@@ -42,6 +42,12 @@ public class PbWriter {
         writeVarint(value);
     }
 
+    /** Protobuf {@code sint32}: zigzag-encoded, required for fields the schema declares signed. */
+    public void writeSInt32(int fieldNumber, int value) {
+        writeTag(fieldNumber, WIRE_VARINT);
+        writeVarint(((long) value << 1) ^ (value >> 31));
+    }
+
     public void writeString(int fieldNumber, String value) {
         if (value == null) return;
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
