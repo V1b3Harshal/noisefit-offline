@@ -78,6 +78,8 @@ class CompanionActivity : ComponentActivity(), WatchLinkService.UiListener {
         },
         ringPhone = { onLink { it.triggerFindPhone(true) } },
         pushQuickReplies = { onLink { it.pushQuickReplies() } },
+        resetQuickReplies = { onLink { it.resetQuickReplies() } },
+        setQuickReplies = { replies -> onLink { it.setQuickReplies(replies) } },
         showQuickReplies = { onLink { it.showQuickReplies() } },
         setForwarding = { enabled ->
             NotificationForwarder.setForwardingEnabled(this, enabled)

@@ -184,6 +184,7 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         registerReceiver(volumeReceiver, new IntentFilter(VOLUME_CHANGED_ACTION));
         initReminders();
         initGoals();
+        initQuickReplies();
         mainHandler.postDelayed(reminderTick, REMINDER_TICK_MS);
         mainHandler.postDelayed(syncTick, syncIntervalMs);
     }
@@ -395,8 +396,9 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         return ble.watchFaces();
     }
 
-    /** Latest quick-reply list reported by the watch. */
+    /** The replies that will be (or were last) pushed: the saved list, else what the watch holds. */
     public List<String> quickReplies() {
+        if (customQuickReplies != null) return new ArrayList<>(customQuickReplies);
         return ble.quickReplies();
     }
 
@@ -405,9 +407,20 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         return ble.watchEvents();
     }
 
-    /** Replace the watch's canned replies (id 182). */
+    /** Replace and remember the watch's canned replies (id 182). */
     public void setQuickReplies(List<String> replies) {
-        ble.setQuickReplies(replies);
+        customQuickReplies = new ArrayList<>(replies);
+        persistQuickReplies();
+        ble.setQuickReplies(customQuickReplies);
+        log("[*] Quick replies saved (" + customQuickReplies.size() + ")");
+    }
+
+    /** Forget the custom list and push the built-in messaging replies. */
+    public void resetQuickReplies() {
+        customQuickReplies = null;
+        persistQuickReplies();
+        ble.setQuickReplies(ReminderEngine.messagingReplies());
+        log("[*] Quick replies reset to defaults");
     }
 
     public boolean isDebugLogging() {
@@ -452,8 +465,10 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         ble.resetCachedData();
         history().clear();
         getSharedPreferences(GOAL_PREFS, MODE_PRIVATE).edit().clear().apply();
+        getSharedPreferences(QUICK_PREFS, MODE_PRIVATE).edit().clear().apply();
         reminderPrefs().edit().clear().apply();
         NotificationForwarder.clearPrefs(this);
+        customQuickReplies = null;
 
         // Reset the live copies too, so the UI is clean until the process restarts.
         stepGoal = DEFAULT_STEP_GOAL;
@@ -902,9 +917,10 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     public void onConnectionStateChange(int state, String statusMessage) {
         if (state == BleManager.STATE_READY) {
             refreshNotification();
-            // The watch holds these globally; getting them in means tapping the reply icon shows
-            // real options instead of "set quick replies in the app".
-            ble.setQuickReplies(ReminderEngine.messagingReplies());
+            // The watch holds these globally; push the user's list (or the defaults) so tapping
+            // the reply icon shows real options instead of "set quick replies in the app".
+            ble.setQuickReplies(customQuickReplies != null
+                    ? customQuickReplies : ReminderEngine.messagingReplies());
             syncWatchEvents();
             // The bind handshake carries its own time sync, but it only runs on a successful
             // bind. Sync again directly so a clock that drifted while disconnected catches up.
@@ -1015,6 +1031,12 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
     private int stepGoal = DEFAULT_STEP_GOAL;
     private int sleepGoalMin = DEFAULT_SLEEP_GOAL_MIN;
     private int standGoal = DEFAULT_STAND_GOAL;
+
+    private static final String QUICK_PREFS = "quick_replies";
+    private static final String QUICK_KEY = "list";
+    private static final String QUICK_SEP = "\u001F";
+    /** User-edited replies, or null when the defaults should be used. */
+    private List<String> customQuickReplies = null;
     private boolean reminderViaSystemPath = true;
     private final Map<String, Long> lastFiredMs = new HashMap<>();
 
@@ -1050,6 +1072,29 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         stepGoal = p.getInt("steps", DEFAULT_STEP_GOAL);
         sleepGoalMin = p.getInt("sleepMin", DEFAULT_SLEEP_GOAL_MIN);
         standGoal = p.getInt("stand", DEFAULT_STAND_GOAL);
+    }
+
+    private void initQuickReplies() {
+        android.content.SharedPreferences p = getSharedPreferences(QUICK_PREFS, MODE_PRIVATE);
+        if (!p.contains(QUICK_KEY)) return;
+        String stored = p.getString(QUICK_KEY, "");
+        customQuickReplies = new ArrayList<>();
+        if (!stored.isEmpty()) {
+            for (String reply : stored.split(QUICK_SEP)) {
+                if (!reply.trim().isEmpty()) customQuickReplies.add(reply);
+            }
+        }
+    }
+
+    private void persistQuickReplies() {
+        android.content.SharedPreferences.Editor e =
+                getSharedPreferences(QUICK_PREFS, MODE_PRIVATE).edit();
+        if (customQuickReplies == null) {
+            e.remove(QUICK_KEY);
+        } else {
+            e.putString(QUICK_KEY, String.join(QUICK_SEP, customQuickReplies));
+        }
+        e.apply();
     }
 
     public int getStepGoal() {
@@ -1163,9 +1208,10 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
         return history().recentDays(days);
     }
 
-    /** Push the canned replies and report what the watch holds. */
+    /** Push the current canned replies (custom list, else the defaults). */
     public void pushQuickReplies() {
-        ble.setQuickReplies(ReminderEngine.messagingReplies());
+        ble.setQuickReplies(customQuickReplies != null
+                ? customQuickReplies : ReminderEngine.messagingReplies());
     }
 
     /** Feed a reply through the same path the watch uses, for testing without tapping it. */

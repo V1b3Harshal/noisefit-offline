@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -60,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -67,8 +70,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +112,8 @@ data class Actions(
     val clearAppData: () -> Unit = {},
     val ringPhone: () -> Unit = {},
     val pushQuickReplies: () -> Unit = {},
+    val resetQuickReplies: () -> Unit = {},
+    val setQuickReplies: (List<String>) -> Unit = {},
     val showQuickReplies: () -> Unit = {},
     val setForwarding: (Boolean) -> Unit = {},
     val setNotificationPath: (Boolean) -> Unit = {},
@@ -592,8 +600,11 @@ private fun InsightsCard(days: List<Trends.Day>) {
 @Composable
 private fun HealthScreen(state: LinkState) {
     var period by remember { mutableIntStateOf(7) }
-    val days = state.days.takeLast(period)
     val v = state.vitals
+    // "Today" is the live snapshot, not the newest stored row: after a morning sync that row can
+    // still be yesterday's, which made a "Today" chart show the wrong day.
+    val days = if (period == 1) listOf(todayDay(v, state.days.lastOrNull()))
+               else state.days.takeLast(period)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -602,10 +613,12 @@ private fun HealthScreen(state: LinkState) {
     ) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PeriodChip("Today", period == 1) { period = 1 }
                 PeriodChip("7 days", period == 7) { period = 7 }
                 PeriodChip("30 days", period == 30) { period = 30 }
                 Spacer(Modifier.weight(1f))
-                Text("${days.size} stored", style = MaterialTheme.typography.labelMedium,
+                Text(if (period == 1) "live" else "${days.size} stored",
+                    style = MaterialTheme.typography.labelMedium,
                     color = CmfOnSurfaceVariant)
             }
         }
@@ -613,9 +626,25 @@ private fun HealthScreen(state: LinkState) {
         item { ChartCard("Sleep", days.map { it.sleepMin }, SleepPurple) { Trends.duration(it.toInt()) } }
         item { ChartCard("Avg heart rate", days.map { it.hrAvg }, CmfError) { "${it.toInt()} bpm" } }
         item { ChartCard("SpO₂ (relative)", days.map { it.spo2 }, CmfTertiaryContainer) { it.toInt().toString() } }
-        item { SleepSummaryCard(v, days) }
+        item { SleepSummaryCard(v, if (period == 1) state.days else days) }
         item { InsightsCard(days) }
     }
+}
+
+/** Current-day view built from the live snapshot, filled in with the last stored HR values. */
+private fun todayDay(v: Vitals, fallback: Trends.Day?): Trends.Day = Trends.Day().apply {
+    day = LocalDate.now().toString()
+    steps = v.steps
+    distance = v.distance
+    calories = v.calories
+    sleepMin = v.sleepMin
+    sleepScore = v.sleepScore
+    standing = v.standing
+    spo2 = v.spo2
+    stress = v.stress
+    hrAvg = fallback?.hrAvg ?: -1
+    hrMin = fallback?.hrMin ?: -1
+    hrMax = fallback?.hrMax ?: -1
 }
 
 @Composable
@@ -662,13 +691,21 @@ private fun ChartCard(
             )
         }
         Spacer(Modifier.height(12.dp))
-        if (values.size < 2) {
-            Text("Sync a few days to draw a trend.", style = MaterialTheme.typography.bodySmall)
-        } else {
-            Sparkline(values, tint, Modifier.fillMaxWidth().height(78.dp))
-            Spacer(Modifier.height(8.dp))
-            Text("avg ${format(avg!!)} over ${values.size} day(s)",
-                style = MaterialTheme.typography.labelMedium, color = CmfOnSurfaceVariant)
+        when {
+            values.isEmpty() ->
+                Text("No reading yet — sync the watch.", style = MaterialTheme.typography.bodySmall)
+            values.size == 1 -> {
+                Sparkline(values, tint, Modifier.fillMaxWidth().height(78.dp))
+                Spacer(Modifier.height(8.dp))
+                Text("today", style = MaterialTheme.typography.labelMedium,
+                    color = CmfOnSurfaceVariant)
+            }
+            else -> {
+                Sparkline(values, tint, Modifier.fillMaxWidth().height(78.dp))
+                Spacer(Modifier.height(8.dp))
+                Text("avg ${format(avg!!)} over ${values.size} day(s)",
+                    style = MaterialTheme.typography.labelMedium, color = CmfOnSurfaceVariant)
+            }
         }
     }
 }
@@ -676,10 +713,18 @@ private fun ChartCard(
 @Composable
 private fun Sparkline(values: List<Float>, tint: Color, modifier: Modifier) {
     Canvas(modifier) {
-        if (values.size < 2) return@Canvas
+        if (values.isEmpty()) return@Canvas
         val minV = values.min()
         val maxV = values.max()
         val range = (maxV - minV).takeIf { it > 0f } ?: 1f
+        if (values.size == 1) {
+            // A single day still deserves a mark: centre dot plus a faint baseline.
+            val y = size.height / 2f
+            drawLine(tint.copy(alpha = 0.25f), Offset(0f, y), Offset(size.width, y),
+                strokeWidth = 1.5.dp.toPx())
+            drawCircle(tint, radius = 5.dp.toPx(), center = Offset(size.width / 2f, y))
+            return@Canvas
+        }
         val stepX = size.width / (values.size - 1)
         val line = Path()
         values.forEachIndexed { i, value ->
@@ -703,8 +748,8 @@ private fun Sparkline(values: List<Float>, tint: Color, modifier: Modifier) {
 }
 
 @Composable
-private fun SleepSummaryCard(v: Vitals, days: List<Trends.Day>) {
-    val withSleep = days.filter { it.sleepMin >= 0 }
+private fun SleepSummaryCard(v: Vitals, averageDays: List<Trends.Day>) {
+    val withSleep = averageDays.filter { it.sleepMin >= 0 }
     val avg = if (withSleep.isEmpty()) -1 else withSleep.sumOf { it.sleepMin } / withSleep.size
 
     CmfCard {
@@ -1057,24 +1102,27 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
                 Text("Daily goals", style = MaterialTheme.typography.titleLarge)
                 Text("Rings and progress bars use these targets.",
                     style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(10.dp))
-                GoalStepper(
-                    "Steps", fmt(state.stepGoal), "500 steps",
-                    { actions.setStepGoal(state.stepGoal - 500) },
-                    { actions.setStepGoal(state.stepGoal + 500) },
-                )
-                HorizontalDivider(color = CmfSurfaceHigh, modifier = Modifier.padding(vertical = 8.dp))
-                GoalStepper(
-                    "Sleep", Trends.duration(state.sleepGoalMin), "15 min",
-                    { actions.setSleepGoalMin(state.sleepGoalMin - 15) },
-                    { actions.setSleepGoalMin(state.sleepGoalMin + 15) },
-                )
-                HorizontalDivider(color = CmfSurfaceHigh, modifier = Modifier.padding(vertical = 8.dp))
-                GoalStepper(
-                    "Standing", "${state.standGoal} hrs", "1 hour",
-                    { actions.setStandGoal(state.standGoal - 1) },
-                    { actions.setStandGoal(state.standGoal + 1) },
-                )
+                Spacer(Modifier.height(6.dp))
+                GoalField(
+                    label = "Steps",
+                    value = state.stepGoal.toString(),
+                    suffix = "steps",
+                ) { text -> text.toIntOrNull()?.let(actions.setStepGoal) }
+                Spacer(Modifier.height(8.dp))
+                GoalField(
+                    label = "Sleep",
+                    value = hoursText(state.sleepGoalMin),
+                    suffix = "hours",
+                    decimal = true,
+                ) { text ->
+                    text.toDoubleOrNull()?.let { actions.setSleepGoalMin(Math.round(it * 60).toInt()) }
+                }
+                Spacer(Modifier.height(8.dp))
+                GoalField(
+                    label = "Standing",
+                    value = state.standGoal.toString(),
+                    suffix = "hours",
+                ) { text -> text.toIntOrNull()?.let(actions.setStandGoal) }
             }
         }
 
@@ -1154,6 +1202,7 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
         }
 
         item {
+            var newReply by remember { mutableStateOf("") }
             CmfCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Quick replies", style = MaterialTheme.typography.titleLarge,
@@ -1165,25 +1214,61 @@ private fun SettingsScreen(state: LinkState, actions: Actions) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Canned replies offered when you answer a notification from the watch. " +
-                        "The watch holds one global list.",
+                        "Edit them here and they are pushed to the watch immediately.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(8.dp))
                 if (state.quickReplies.isEmpty()) {
-                    Text("None on the watch yet.", style = MaterialTheme.typography.bodySmall,
+                    Text("No replies set — add one below or reset to the defaults.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = CmfOnSurfaceVariant)
                 } else {
-                    state.quickReplies.forEach { reply ->
-                        Row(Modifier.padding(vertical = 2.dp)) {
-                            Dot(RingOrange, 6.dp, Modifier.padding(top = 6.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(reply, style = MaterialTheme.typography.bodyMedium,
-                                color = CmfOnSurface)
+                    state.quickReplies.forEachIndexed { index, reply ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            QuickReplyField(
+                                value = reply,
+                                onCommit = { text ->
+                                    actions.setQuickReplies(
+                                        state.quickReplies.toMutableList()
+                                            .also { it[index] = text }
+                                    )
+                                },
+                                onRemove = {
+                                    actions.setQuickReplies(
+                                        state.quickReplies.filterIndexed { i, _ -> i != index }
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                actions.setQuickReplies(
+                                    state.quickReplies.filterIndexed { i, _ -> i != index }
+                                )
+                            }) { Text("Remove", color = CmfError) }
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = newReply,
+                        onValueChange = { newReply = it.take(50) },
+                        placeholder = { Text("New reply", color = CmfOnSurfaceVariant) },
+                        singleLine = true,
+                        shape = SoftShape,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    SoftButton("Add", {
+                        val reply = newReply.trim()
+                        if (reply.isNotEmpty()) {
+                            actions.setQuickReplies(state.quickReplies + reply)
+                            newReply = ""
+                        }
+                    })
+                }
                 Spacer(Modifier.height(10.dp))
-                SoftButton("Push default replies", actions.pushQuickReplies,
+                SoftButton("Reset to default replies", actions.resetQuickReplies,
                     Modifier.fillMaxWidth())
             }
         }
@@ -1312,37 +1397,78 @@ private fun LogCard(state: LinkState, actions: Actions) {
 // ---------------- shared bits ----------------
 
 @Composable
-private fun GoalStepper(
+private fun GoalField(
     label: String,
     value: String,
-    step: String,
-    onMinus: () -> Unit,
-    onPlus: () -> Unit,
+    suffix: String,
+    decimal: Boolean = false,
+    onCommit: (String) -> Unit,
 ) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.titleMedium)
-            Text(value, style = MaterialTheme.typography.bodySmall, color = CmfOnSurfaceVariant)
-            Text(step, style = MaterialTheme.typography.labelSmall, color = CmfOnSurfaceVariant)
-        }
-        OutlinedButton(
-            onClick = onMinus,
-            shape = CircleShape,
-            modifier = Modifier.size(42.dp),
-            contentPadding = PaddingValues(0.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, CmfOutlineVariant),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = CmfOnSurface),
-        ) { Text("−", fontSize = 18.sp) }
-        Spacer(Modifier.width(8.dp))
-        OutlinedButton(
-            onClick = onPlus,
-            shape = CircleShape,
-            modifier = Modifier.size(42.dp),
-            contentPadding = PaddingValues(0.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, CmfOutlineVariant),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = CmfOnSurface),
-        ) { Text("+", fontSize = 18.sp) }
+    var text by remember(value) { mutableStateOf(value) }
+    val focus = LocalFocusManager.current
+
+    fun commit() {
+        val clean = text.trim()
+        if (clean.isNotEmpty() && clean != value) onCommit(clean)
     }
+
+    OutlinedTextField(
+        value = text,
+        onValueChange = { raw ->
+            text = raw.filter { it.isDigit() || (decimal && it == '.') }.take(6)
+        },
+        label = { Text(label) },
+        suffix = { Text(suffix, color = CmfOnSurfaceVariant) },
+        singleLine = true,
+        shape = SoftShape,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Number,
+            imeAction = ImeAction.Done,
+        ),
+        keyboardActions = KeyboardActions(onDone = {
+            commit()
+            focus.clearFocus()
+        }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { if (!it.isFocused) commit() },
+    )
+}
+
+/** Whole hours when exact, otherwise up to two decimals ("8", "7.5"). */
+private fun hoursText(minutes: Int): String =
+    String.format(Locale.US, "%.2f", minutes / 60.0).trimEnd('0').trimEnd('.')
+
+@Composable
+private fun QuickReplyField(
+    value: String,
+    onCommit: (String) -> Unit,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var text by remember(value) { mutableStateOf(value) }
+    val focus = LocalFocusManager.current
+
+    fun commit() {
+        val clean = text.trim()
+        when {
+            clean.isEmpty() -> onRemove()
+            clean != value -> onCommit(clean)
+        }
+    }
+
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it.take(50) },
+        singleLine = true,
+        shape = SoftShape,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = {
+            commit()
+            focus.clearFocus()
+        }),
+        modifier = modifier.onFocusChanged { if (!it.isFocused) commit() },
+    )
 }
 
 @Composable

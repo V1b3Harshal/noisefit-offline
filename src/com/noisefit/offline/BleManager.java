@@ -1413,7 +1413,9 @@ public class BleManager {
 
     /** Push the canned quick replies the watch offers on system-category notifications. */
     public void setQuickReplies(java.util.List<String> replies) {
-        logi("[*] Set quick replies -> id:182 (" + replies.size() + ")");
+        quickReplies.clear();
+        if (replies != null) quickReplies.addAll(replies);
+        logi("[*] Set quick replies -> id:182 (" + quickReplies.size() + ")");
         sendApricotPacket(NoiseProtocol.makeQuickReplyList(replies));
     }
 
