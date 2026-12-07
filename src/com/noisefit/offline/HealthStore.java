@@ -36,6 +36,9 @@ public class HealthStore extends SQLiteOpenHelper {
             "hrv_rmssd_x10", "hrv_sdnn_x10", "hrv_beats", "updated_ms",
     };
 
+    /** Running totals that a mid-day watch reboot resets; today's row must never go backwards. */
+    private static final String[] COUNTERS = {"steps", "distance", "calories"};
+
     public HealthStore(Context context) {
         super(context, DB, null, VERSION);
     }
@@ -94,6 +97,16 @@ public class HealthStore extends SQLiteOpenHelper {
                         int idx = c.getColumnIndex(col);
                         if (idx >= 0 && !c.isNull(idx)) v.put(col, c.getInt(idx));
                     }
+                    // A watch restart mid-day zeroes its counters, so the next sync reports a small
+                    // total. Keep today's running totals monotonic instead of walking them back.
+                    if (s.day.equals(today())) {
+                        for (String col : COUNTERS) {
+                            int idx = c.getColumnIndex(col);
+                            if (idx < 0 || c.isNull(idx)) continue;
+                            Integer fresh = v.getAsInteger(col);
+                            if (fresh == null || c.getInt(idx) > fresh) v.put(col, c.getInt(idx));
+                        }
+                    }
                 }
             } finally {
                 c.close();
@@ -113,9 +126,17 @@ public class HealthStore extends SQLiteOpenHelper {
     private void prune(SQLiteDatabase db) {
         Calendar c = Calendar.getInstance();
         c.add(Calendar.DAY_OF_YEAR, -RETENTION_DAYS);
-        String cutoff = String.format(java.util.Locale.ENGLISH, "%04d-%02d-%02d",
+        db.delete(TABLE, "day < ?", new String[]{iso(c)});
+    }
+
+    /** Today as the ISO day string the table uses. */
+    private static String today() {
+        return iso(Calendar.getInstance());
+    }
+
+    private static String iso(Calendar c) {
+        return String.format(java.util.Locale.ENGLISH, "%04d-%02d-%02d",
                 c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
-        db.delete(TABLE, "day < ?", new String[]{cutoff});
     }
 
     /** The most recent {@code n} days, oldest first. */
