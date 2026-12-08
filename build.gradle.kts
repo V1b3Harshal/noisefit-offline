@@ -21,8 +21,8 @@ android {
         applicationId = "com.noisefit.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 6
+        versionName = "1.2.3"
         buildConfigField(
             "String",
             "DEFAULT_WATCH_MAC",

@@ -7,7 +7,7 @@ A clean-room companion app for Noise smartwatches, written against the reverse-e
 account, no cloud**. The only network use is a direct, keyless Open-Meteo lookup for the
 weather tile; nothing is sent anywhere else and no telemetry or account exists.
 
-- **Package:** `com.noisefit.offline` — **Version:** 1.2.1
+- **Package:** `com.noisefit.offline` — **Version:** 1.2.3
 - **Footprint:** ~8.6 MB debug APK with the Jetpack Compose UI; the protocol/service core is
   still dependency-free Java (the old 81 KB pure-View build is kept as `build_apk_legacy.sh`).
 - **Verified hardware:** NoiseFit Curve Calling, firmware 1.1.2, deviceType 30049
@@ -53,7 +53,7 @@ need two varint bytes (`08 AC 02` = 300), so they must be varint-decoded, never 
 | Find watch (vibrate) | 161 | ✅ acked |
 | Fitness data index + archive sync | 112 / 113 / 115 | ✅ 10-14 datasets per sync, decoded into the snapshot and history |
 | Notification push (manual + forwarder) | 179 / 178 | ✅ confirmed on the watch screen; app + system paths, filters, quick replies |
-| Weather push | 128 / 129 / 130 | ✅ live Open-Meteo forecast (hourly + daily), location-aware; watch requests answered |
+| Weather push (experimental) | 128 / 129 / 130 | ⚠️ packets ACKed (`err=0`), but this firmware (1.1.2) still shows `--` / `Unknown` — see §6 |
 | **Watch → phone music control** | **193** | ✅ ✅ PLAY/PAUSE/PREV/NEXT/VOLUME applied to the live player, state echoed back |
 | Watch music-state request / panel quit | 192 / 194 | ✅ |
 | Music state push | 195 | ✅ acked |
@@ -103,7 +103,7 @@ deliberately avoid Android APIs so they can be exercised on the host.
 ```bash
 ./deploy_adb.sh                                   # install + launch + stream logcat
 # or manually
-adb install -r -g NoiseFit_Offline_v1.2.1.apk
+adb install -r -g NoiseFit_Offline_v1.2.3.apk
 adb shell am start -n com.noisefit.offline/.CompanionActivity   # Compose UI
 ```
 
@@ -187,12 +187,20 @@ Protocol behaviour is unchanged from the console:
   way (Android exposes only the next alarm, not the full list or timers).
 - **Weather** is fetched from Open-Meteo using the phone's last known location (reverse-geocoded
   to a city name, with an IP fallback), then pushed as id 128 (hourly) and 129 (daily) on connect,
-  on request, and at most every 45 minutes. Values are real; nothing is hardcoded.
+  on request, and at most every 45 minutes. Values are real; nothing is hardcoded. On this
+  firmware the watch accepts the pushes but never renders them (see §6), so treat the feature as
+  experimental.
 
 **Known limitations**
 - Sleep **stage breakdown** is shown for the latest night (held in the live snapshot), but it is
   not persisted per day in the history store, so older rows keep duration/score only.
 - Watch-face **install** is blocked by the firmware; listing, switching and removing work.
+- **Weather display is not achievable on this firmware.** Ids 128/129 are ACKed (`err=0`),
+  130 requests are answered, and the settings writes (66/67/68) are accepted, but the watch
+  continues to show `--` for the current temperature and `Unknown` for the condition. The
+  payloads match the official app and Gadgetbridge byte-for-byte (OWM ids, 24 hourly entries,
+  daily forecast, app-weather switch on), so this is a firmware-side gate/limitation, not a
+  packet bug. The code stays as best-effort for other NoiseFit models.
 - On-demand measurements are `NOT_SUPPORT` on this firmware, so vitals can be up to 5 minutes
   old. OTA is recon-only.
 - Workouts/GPS, cloud backup and in-app updates from the CMF client are intentionally absent:
@@ -228,7 +236,8 @@ device identifiers.
 
 ## 8. Status
 
-Current build: **v1.2.1** (`versionCode 4`). Working on hardware: pairing, time sync, health
-archive, notifications with replies, weather, watch-face switching, reminders, music control,
-find watch/phone, incoming-call screen, automatic reconnect after process restarts, and
-background battery-optimization guidance in Settings. Known firmware limits are in §6.
+Current build: **v1.2.3** (`versionCode 6`). Working on hardware: pairing, time sync, health
+archive, 24 h heart rate, notifications with replies, watch-face switching, reminders, music
+control, find watch/phone, incoming-call screen, automatic reconnect after process restarts, and
+background battery-optimization guidance in Settings. Weather packets are accepted but not
+rendered by this firmware; known limits are in §6.

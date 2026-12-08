@@ -34,6 +34,29 @@ public class WearDecodeTest {
         assertEquals("fetch battery (id 33)",
                 "0821", NoiseProtocol.toHexString(NoiseProtocol.makeFetchBattery()));
 
+        // Watch settings the official app sends at setup and this app previously did not.
+        // Layout verified against the decompiled SDK (SEUserSettings.user_profile field 5,
+        // SEUserProfile.APP_weather_switch field 17, SESettingMenu.heart_rate_monitor field 3).
+        assertEquals("app-weather switch ON (id 68)",
+                "084432052A03880101",
+                NoiseProtocol.toHexString(NoiseProtocol.makeSetWeatherSwitch(true)));
+        assertEquals("app-weather switch OFF (id 68)",
+                "084432052A03880100",
+                NoiseProtocol.toHexString(NoiseProtocol.makeSetWeatherSwitch(false)));
+        assertEquals("get user profile (id 70)",
+                "0846", NoiseProtocol.toHexString(NoiseProtocol.makeGetUserProfile()));
+        assertEquals("get heart-rate monitor (id 214)",
+                "08D601", NoiseProtocol.toHexString(NoiseProtocol.makeGetHeartRateMonitor()));
+        assertEquals("set heart-rate monitor AUTO/5min/all-day (id 215)",
+                "08D7017A141A12080010051800208201280030820138004000",
+                NoiseProtocol.toHexString(NoiseProtocol.makeSetHeartRateMonitor(
+                        true, 5, true)));
+        assertEquals("set unit type METRIC (id 66)",
+                "084232021800", NoiseProtocol.toHexString(NoiseProtocol.makeSetUnitType(true)));
+        assertEquals("set temperature type CENTIGRADE (id 67)",
+                "084332022000",
+                NoiseProtocol.toHexString(NoiseProtocol.makeSetTemperatureType(true)));
+
         // Byte-exact payload that the watch ACKed over the air (captured live 2025-10-12 08:16).
         assertEquals("music push (id 195) matches the live-verified payload",
                 "08C30172580A5608021213556E6465722054686520496E666C75656E63651A25636F6D2E676F6F676C652E"

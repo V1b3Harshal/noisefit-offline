@@ -1165,10 +1165,20 @@ public class WatchLinkService extends Service implements BleManager.BleListener 
             ble.setQuickReplies(customQuickReplies != null
                     ? customQuickReplies : ReminderEngine.messagingReplies());
             syncWatchEvents();
+            // The official app turns these on during setup; a watch driven only by this app still
+            // has them off. Without "app weather" and a centigrade temperature unit the watch
+            // shows "--" for the pushed temperature; without the HR monitor it leaves 24 h heart
+            // rate off and its HR screen reads "--". Space them out: each is an acknowledged
+            // setting write, and the watch drops one that arrives while it is still busy with the
+            // previous transfer.
+            mainHandler.postDelayed(() -> ble.setWeatherSwitch(true), 600);
+            mainHandler.postDelayed(() -> ble.setUnitType(true), 1400);
+            mainHandler.postDelayed(() -> ble.setTemperatureType(true), 2200);
+            mainHandler.postDelayed(() -> ble.setHeartRateMonitor(true, 5, true), 3000);
             // The bind handshake carries its own time sync, but it only runs on a successful
             // bind. Sync again directly so a clock that drifted while disconnected catches up.
-            mainHandler.postDelayed(this::syncTime, 2200);
-            mainHandler.postDelayed(() -> refreshWeather(false), 3500);
+            mainHandler.postDelayed(this::syncTime, 3800);
+            mainHandler.postDelayed(() -> refreshWeather(false), 4600);
         }
         else if (state == BleManager.STATE_DISCONNECTED) {
             deviceLabel = null;

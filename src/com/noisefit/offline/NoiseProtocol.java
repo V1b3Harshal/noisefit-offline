@@ -114,6 +114,106 @@ public class NoiseProtocol {
         return new byte[]{0x08, (byte) 0xA1, 0x01};
     }
 
+    // ---------------------------------------------------------------- watch settings / sensors
+
+    public static final int ID_GET_USER_PROFILE = 70;
+    public static final int ID_SET_USER_PROFILE = 68;
+    public static final int ID_SET_UNIT_TYPE = 66;
+    public static final int ID_SET_TEMPERATURE_TYPE = 67;
+    public static final int ID_GET_HEART_RATE_MONITOR = 214;
+    public static final int ID_SET_HEART_RATE_MONITOR = 215;
+
+    /**
+     * SET_USER_PROFILE (id 68) carrying only the "app weather" switch:
+     * {@code SEUserSettings.user_profile(5).APP_weather_switch(17)}.
+     *
+     * <p>The watch ignores weather pushed with ids 128/129 until this switch is on and shows
+     * "--" for the temperature instead. The official app turns it on during setup, so a watch
+     * that has only ever been driven by this app still has it off.
+     */
+    public static byte[] makeSetWeatherSwitch(boolean on) {
+        PbWriter profile = new PbWriter();
+        profile.writeBool(17, on);                              // SEUserProfile.APP_weather_switch
+        PbWriter settings = new PbWriter();
+        settings.writeSubMessage(5, profile.toByteArray());     // SEUserSettings.user_profile
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_SET_USER_PROFILE);
+        wear.writeSubMessage(6, settings.toByteArray());        // SEWear.user_settings
+        return wear.toByteArray();
+    }
+
+    /** GET_USER_PROFILE (id 70). Firmware 1.1.2 answers {@code error_code=1} (not supported). */
+    public static byte[] makeGetUserProfile() {
+        return new byte[]{0x08, 0x46};
+    }
+
+    /**
+     * SET_UNIT_TYPE (id 66): {@code SEUserSettings.unit_type(3)} — METRIC_SYSTEM=0,
+     * BRITISH_SYSTEM=1.
+     */
+    public static byte[] makeSetUnitType(boolean metric) {
+        PbWriter settings = new PbWriter();
+        settings.writeInt32(3, metric ? 0 : 1);                 // SEUserSettings.unit_type
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_SET_UNIT_TYPE);
+        wear.writeSubMessage(6, settings.toByteArray());        // SEWear.user_settings
+        return wear.toByteArray();
+    }
+
+    /**
+     * SET_TEMPERATURE_TYPE (id 67): {@code SEUserSettings.temperature_type(4)} —
+     * CENTIGRADE=0, FAHRENHEIT_DEGREE=1.
+     *
+     * <p>The watch persists the temperature unit independently of the weather push, so
+     * leaving it on Fahrenheit (or unset) makes the weather screen render "--" even when
+     * ids 128/129 were accepted.
+     */
+    public static byte[] makeSetTemperatureType(boolean centigrade) {
+        PbWriter settings = new PbWriter();
+        settings.writeInt32(4, centigrade ? 0 : 1);             // SEUserSettings.temperature_type
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_SET_TEMPERATURE_TYPE);
+        wear.writeSubMessage(6, settings.toByteArray());        // SEWear.user_settings
+        return wear.toByteArray();
+    }
+
+    /** GET_HEART_RATE_MONITOR (id 214). */
+    public static byte[] makeGetHeartRateMonitor() {
+        return new byte[]{0x08, (byte) 0xD6, 0x01};
+    }
+
+    /**
+     * SET_HEART_RATE_MONITOR (id 215):
+     * {@code SESettingMenu.heart_rate_monitor{mode(1): AUTO=0|OFF=1, frequency(2),
+     * warning(3), warning_value(4), sport_warning(5), sport_warning_value(6),
+     * continuous_heart_rate_mode(7): ALL_DAY=0|INTELLIGENT=1, low_warning_value(8)}}.
+     *
+     * <p>Without this the watch leaves 24 h HR off and its heart-rate screen reads "--", while
+     * the fitness catalog still emits a CONTINUOUS_HEART_RATE dataset full of zeros.
+     *
+     * <p>Every optional field must be present. Verified on hardware: a packet carrying only
+     * fields 1/2/3/4/7 got no reply and left {@code mode} at OFF, while the full eight-field
+     * payload (the official app's shape) was ACKed with {@code error_code=0} and read back
+     * as {@code mode=AUTO}.
+     */
+    public static byte[] makeSetHeartRateMonitor(boolean on, int frequencyMin, boolean allDay) {
+        PbWriter hr = new PbWriter();
+        hr.writeInt32(1, on ? 0 : 1);                           // SEMode: AUTO / OFF
+        hr.writeInt32(2, frequencyMin);                         // minutes between samples
+        hr.writeBool(3, false);                                 // continuous HR warning off
+        hr.writeInt32(4, 130);                                  // warning threshold
+        hr.writeBool(5, false);                                 // sport warning off
+        hr.writeInt32(6, 130);                                  // sport warning threshold
+        hr.writeInt32(7, allDay ? 0 : 1);                       // ALL_DAY / INTELLIGENT
+        hr.writeInt32(8, 0);                                    // low warning threshold
+        PbWriter menu = new PbWriter();
+        menu.writeSubMessage(3, hr.toByteArray());              // SESettingMenu.heart_rate_monitor
+        PbWriter wear = new PbWriter();
+        wear.writeInt32(1, ID_SET_HEART_RATE_MONITOR);
+        wear.writeSubMessage(15, menu.toByteArray());           // SEWear.setting_menu
+        return wear.toByteArray();
+    }
+
     // ---------------------------------------------------------------- fitness
 
     /**

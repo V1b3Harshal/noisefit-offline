@@ -70,9 +70,9 @@ public class BleManager {
     public static final int STATE_READY        = 3;
 
     private static final int REQUESTED_MTU = 247;
-    private static final long CONTINUE_TIMEOUT_MS = 700;
-    private static final long BUSY_RETRY_DELAY_MS = 400;
-    private static final int MAX_BUSY_RETRIES = 3;
+    private static final long CONTINUE_TIMEOUT_MS = 1500;
+    private static final long BUSY_RETRY_DELAY_MS = 500;
+    private static final int MAX_BUSY_RETRIES = 6;
     private static final long INTER_CHUNK_MS = 100;
     private static final long RECONNECT_DELAY_MS = 5000;
     private static final int MAX_RECONNECT_ATTEMPTS = 20;
@@ -596,17 +596,26 @@ public class BleManager {
         logi("[<<< RAW ch" + ch + "] " + NoiseProtocol.toHexString(data));
     }
 
-    /** The watch is busy: re-announce the transfer instead of pushing chunks it cannot take yet. */
+    /**
+     * The watch is busy: re-announce the transfer instead of pushing chunks it cannot take yet.
+     *
+     * <p>BUSY also arrives after our own CONTINUE timeout has started the chunk stream. Treating
+     * that as "no transfer waiting" loses the whole packet — which is exactly what made the
+     * watch repeatedly ask for weather (id 130) while every hourly push (id 128) was dropped.
+     */
     private void onBusyFrame(int ch) {
-        if (ch != 2 || !awaitingContinue || inFlightChunks == null) {
+        if (ch != 2 || inFlightChunks == null) {
             logi(String.format("[<<< BUSY ch%d] (no transfer waiting, ignored)", ch));
             return;
         }
         if (busyRetries >= MAX_BUSY_RETRIES) {
-            logi("[!] Watch still busy after " + busyRetries + " re-announces — sending chunks anyway");
-            awaitingContinue = false;
+            logi("[!] Watch still busy after " + busyRetries + " re-announces — giving up on this packet");
             clearContinueTimeout();
-            sendChunk(0);
+            awaitingContinue = false;
+            inFlightChunks = null;
+            inFlightSent = 0;
+            sending = false;
+            mainHandler.postDelayed(this::processQueue, INTER_PACKET_MS);
             return;
         }
         busyRetries++;
@@ -616,7 +625,10 @@ public class BleManager {
         awaitingContinue = false;
         final byte[][] chunks = inFlightChunks;
         mainHandler.postDelayed(() -> {
-            if (inFlightChunks == chunks) announceAndWait(chunks);
+            if (inFlightChunks == chunks) {
+                inFlightSent = 0;
+                announceAndWait(chunks);
+            }
         }, BUSY_RETRY_DELAY_MS);
     }
 
@@ -1442,6 +1454,43 @@ public class BleManager {
     public void fetchBattery() {
         logi("[*] Fetch battery -> id:33");
         sendApricotPacket(NoiseProtocol.makeFetchBattery());
+    }
+
+    /** Turn the watch's "use weather from the app" switch on/off: SEWear{id:68}. */
+    public void setWeatherSwitch(boolean on) {
+        logi("[*] Set app-weather switch -> id:68 " + (on ? "ON" : "OFF"));
+        sendApricotPacket(NoiseProtocol.makeSetWeatherSwitch(on));
+    }
+
+    /** Set the watch unit system (metric/imperial): SEWear{id:66}. */
+    public void setUnitType(boolean metric) {
+        logi("[*] Set unit type -> id:66 " + (metric ? "METRIC" : "BRITISH"));
+        sendApricotPacket(NoiseProtocol.makeSetUnitType(metric));
+    }
+
+    /** Set the watch temperature unit (C/F): SEWear{id:67}. */
+    public void setTemperatureType(boolean centigrade) {
+        logi("[*] Set temperature type -> id:67 " + (centigrade ? "CENTIGRADE" : "FAHRENHEIT"));
+        sendApricotPacket(NoiseProtocol.makeSetTemperatureType(centigrade));
+    }
+
+    /** Read the watch's user-profile switches and units: SEWear{id:70}. */
+    public void fetchUserProfile() {
+        logi("[*] Fetch user profile -> id:70");
+        sendApricotPacket(NoiseProtocol.makeGetUserProfile());
+    }
+
+    /** Read the 24 h heart-rate monitor setting: SEWear{id:214}. */
+    public void fetchHeartRateMonitor() {
+        logi("[*] Fetch heart-rate monitor setting -> id:214");
+        sendApricotPacket(NoiseProtocol.makeGetHeartRateMonitor());
+    }
+
+    /** Enable/disable 24 h heart-rate monitoring: SEWear{id:215}. */
+    public void setHeartRateMonitor(boolean on, int frequencyMin, boolean allDay) {
+        logi("[*] Set heart-rate monitor -> id:215 " + (on ? "AUTO" : "OFF")
+                + ", every " + frequencyMin + "min, " + (allDay ? "all-day" : "intelligent"));
+        sendApricotPacket(NoiseProtocol.makeSetHeartRateMonitor(on, frequencyMin, allDay));
     }
 
     /** Push the canned quick replies the watch offers on system-category notifications. */

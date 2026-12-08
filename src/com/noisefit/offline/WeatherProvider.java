@@ -216,21 +216,29 @@ public final class WeatherProvider {
     }
 
     /**
-     * WMO weather code -> watch icon id + label. The firmware renders the label it is given;
-     * the icon ids are the usual clear/cloud/rain/snow set, but the exact artwork is unverified.
+     * WMO weather code -&gt; watch icon id + label. The watch's icon table is indexed by
+     * <b>OpenWeatherMap</b> condition codes (200-804), not by small sequential ids: sending 0-6
+     * leaves it with no matching icon and the weather tile renders "{@code --}" for the
+     * temperature. This mapping mirrors the one the ZH SDK / Gadgetbridge NoiseFit driver uses.
      */
     public static String[] conditionFor(int code) {
-        if (code == 0) return new String[]{"0", "Clear"};
-        if (code == 1 || code == 2) return new String[]{"1", "Partly cloudy"};
-        if (code == 3) return new String[]{"2", "Cloudy"};
-        if (code == 45 || code == 48) return new String[]{"5", "Fog"};
-        if (code >= 51 && code <= 57) return new String[]{"3", "Drizzle"};
-        if (code >= 61 && code <= 67) return new String[]{"3", "Rain"};
-        if (code >= 71 && code <= 77) return new String[]{"4", "Snow"};
-        if (code >= 80 && code <= 82) return new String[]{"3", "Showers"};
-        if (code >= 85 && code <= 86) return new String[]{"4", "Snow showers"};
-        if (code >= 95) return new String[]{"6", "Thunderstorm"};
-        return new String[]{"0", "Clear"};
+        if (code == 0) return new String[]{"800", "Clear"};
+        if (code == 1) return new String[]{"801", "Few clouds"};
+        if (code == 2) return new String[]{"802", "Partly cloudy"};
+        if (code == 3) return new String[]{"804", "Overcast"};
+        if (code == 45 || code == 48) return new String[]{"741", "Fog"};
+        if (code == 51 || code == 53 || code == 55) return new String[]{"300", "Drizzle"};
+        if (code == 56 || code == 57) return new String[]{"511", "Freezing drizzle"};
+        if (code == 61 || code == 63) return new String[]{"500", "Rain"};
+        if (code == 65) return new String[]{"502", "Heavy rain"};
+        if (code == 66 || code == 67) return new String[]{"511", "Freezing rain"};
+        if (code == 71 || code == 73 || code == 75 || code == 77) return new String[]{"600", "Snow"};
+        if (code == 80 || code == 81) return new String[]{"520", "Showers"};
+        if (code == 82) return new String[]{"522", "Heavy showers"};
+        if (code == 85 || code == 86) return new String[]{"600", "Snow showers"};
+        if (code == 95) return new String[]{"200", "Thunderstorm"};
+        if (code == 96 || code == 99) return new String[]{"202", "Thunderstorm with hail"};
+        return new String[]{"800", "Clear"};
     }
 
     private static String get(String url) throws Exception {

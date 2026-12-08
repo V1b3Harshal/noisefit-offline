@@ -14,6 +14,8 @@ Every row below was tested against the paired watch. `ERROR_CODE=1` is
 | 144 / 148 | OTA prepare, breakpoint state | `READY`; `support=1` |
 | 160 | find-my-phone | rings at max alarm volume |
 | 179 | app notification | round-trip with watch ACK |
+| 214 / 215 | read / write 24 h heart-rate monitor | `mode=AUTO(0)`, freq 5 min, all-day; health sync then reports real bpm |
+| 66 / 67 / 68 | distance unit / temperature unit / user profile (app-weather switch) | `ERROR_CODE=0`; weather still not rendered (see note) |
 | 192 / 193 / 194 / 195 | music | two-way, verified |
 | 232 | vibration intensity (query) | `mode=2` |
 | 250 | simple setting summary | `vibration=2, power_saving=off, lang=104` |
@@ -26,7 +28,6 @@ Every row below was tested against the paired watch. `ERROR_CODE=1` is
 |---:|---|
 | 85 | watch-face config |
 | 105 / 106 / 107 / 108 | **on-demand ("active") measurement** — all four measure types |
-| 216 | heart-rate monitor setting |
 | 219 | sedentary reminder |
 | 228 | **drink-water reminder** |
 | 225 | medication reminder |
@@ -76,7 +77,13 @@ is `NOT_SUPPORT`). The drink-water reminder on the watch is its own autonomous b
 notification path (id 179). Any text, any schedule, any rule, including rules driven by the
 health archive. We do not need the watch's reminder system at all.
 
-**4. "Find watch" can only vibrate.** The firmware rejects the find-wear ring setting (501/502
+**4. Weather is accepted but not rendered.** Ids 128/129 return `ERROR_CODE=0`, id 130 requests
+are answered, and the settings writes (66/67/68) succeed, but firmware 1.1.2 keeps showing `--`
+for current temperature and `Unknown` for the condition. The packet shapes match the official
+app and Gadgetbridge (OWM ids, 24 hourly entries, daily forecast), so this looks like a firmware
+gate rather than a coding error. Do not claim weather as working for this model.
+
+**5. "Find watch" can only vibrate.** The firmware rejects the find-wear ring setting (501/502
 `NOT_SUPPORT`), and enabling the notification ring mode (496) does not make BLE notifications or a
 fake call (178, type CALL) audible — the watch has no BLE-triggered sound path. The app therefore
 repeats id 161 for ~15 s instead of one easy-to-miss pulse. The speaker is for classic-BT call
